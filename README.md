@@ -43,14 +43,14 @@ Made for this project: 45,548 characters, against 23,942 in the NotoSansCJKJP fo
 
 ![The same page before and after](./docs/images/cjk-plus.png)
 
-**[Get the font and read more](../../tree/font)**
+**[Get the font and read more](https://github.com/Sam5566/crosspoint-vertical/tree/font)**
 
 ## Before you install
 
 - Tested on one device only: an Xteink X4 Classic. Other devices are untested. Use it at your own risk, and back up your reader first.
 - **Check for Updates** installs the official CrossPoint, which removes vertical text. The reader warns you first.
 - That warning also says an update overwrites the original Xteink system. This is true when the original system is still in the reader's second firmware slot; otherwise it overwrites whatever is there.
-- Chinese and Japanese need a font with those characters on the SD card, such as [NotoSansCJKPlus](../../tree/font).
+- Chinese and Japanese need a font with those characters on the SD card, such as [NotoSansCJKPlus](https://github.com/Sam5566/crosspoint-vertical/tree/font).
 - There are no ready-made downloads here; you need to build it yourself.
 
 ## Build it
