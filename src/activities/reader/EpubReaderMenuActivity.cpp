@@ -8,7 +8,6 @@
 #include "CrossPointSettings.h"
 #include "KOReaderCredentialStore.h"
 #include "MappedInputManager.h"
-#include "ReaderUtils.h"
 #include "components/UITheme.h"
 #include "util/PluginEvents.h"
 #include "util/SlideSwitch.h"
@@ -140,11 +139,7 @@ void EpubReaderMenuActivity::activateIndex(const int index) {
     optionPopup.show(StrId::STR_ORIENTATION, orientationLabels.data(), static_cast<int>(orientationLabels.size()),
                      pendingOrientation, [this](int idx) {
                        pendingOrientation = idx;
-                       // Rotate the menu immediately. Only the renderer turns;
-                       // SETTINGS.orientation stays unchanged so the reader's
-                       // result handler still detects the change and reflows.
-                       ReaderUtils::applyOrientation(renderer, pendingOrientation);
-                       app.setDevice(uiTarget.deviceContext());  // hit rects follow the new frame
+                       // The menu stays as it is; the reader turns the page when the menu closes.
                        requestUpdate(true);
                      });
     requestUpdate();

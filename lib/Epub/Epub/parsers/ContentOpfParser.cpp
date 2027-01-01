@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 
 #include "Epub/BookMetadataCache.h"
 
@@ -215,7 +216,8 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
     return;
   }
 
-  if (self->state == IN_METADATA && xmlLocalNameEquals(name, "language")) {
+  // The first language is the book's main one.
+  if (self->state == IN_METADATA && xmlLocalNameEquals(name, "language") && self->language.empty()) {
     self->state = IN_BOOK_LANGUAGE;
     self->metadataSpacePending = false;
     return;
@@ -241,6 +243,11 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
   }
 
   if (self->state == IN_PACKAGE && xmlLocalNameEquals(name, "spine")) {
+    for (int i = 0; atts[i]; i += 2) {
+      if (xmlLocalNameEquals(atts[i], "page-progression-direction")) {
+        self->rightToLeft = std::string_view(atts[i + 1]) == "rtl";
+      }
+    }
     self->state = IN_SPINE;
     if (self->cache && !Storage.openFileForRead("COF", self->cachePath + itemCacheFile, self->tempItemStore)) {
       LOG_ERR("COF", "Couldn't open temp items file for reading. This is probably going to be a fatal error.");
@@ -294,6 +301,7 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
 
     const std::string lowerName = lowerAscii(metaName);
     if (lowerName == "cover") self->coverItemId = content;
+    if (lowerName == "primary-writing-mode") self->verticalMode = lowerAscii(content).starts_with("vertical");
     if (lowerName == "calibre:series" && self->calibreSeries.empty()) self->calibreSeries = content;
     if (lowerName == "calibre:series_index" && !self->calibreSeriesIndex.has_value()) {
       self->calibreSeriesIndex = parseFiniteFloat(content);

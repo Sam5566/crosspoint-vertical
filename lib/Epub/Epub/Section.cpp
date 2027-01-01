@@ -8,9 +8,11 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <Serialization.h>
+#include <VerticalText.h>
 
 #include <algorithm>
 
+#include "BookScript.h"
 #include "Epub/css/CssParser.h"
 #include "Page.h"
 #include "hyphenation/Hyphenator.h"
@@ -92,7 +94,8 @@ namespace {
 // v78: text-transform changes the stored text.
 // v79: Keep closing punctuation attached after explicit hyphens and em dashes.
 // v80: Small caps measure with a smaller font size when one exists.
-constexpr uint8_t SECTION_FILE_VERSION = 80;
+// v81: Vertical text (verticalText joins the header; pages store their writing direction).
+constexpr uint8_t SECTION_FILE_VERSION = 81;
 // Written into the version field while a build is in progress; patched to
 // SECTION_FILE_VERSION only when the build is finalized. An abandoned /
 // crash-interrupted .bin therefore carries version 0, which loadSectionFile rejects
@@ -114,7 +117,36 @@ constexpr uint32_t HEADER_SIZE = sizeof(uint8_t) + sizeof(int) + sizeof(float) +
                                  sizeof(uint16_t) + sizeof(uint16_t) + sizeof(uint16_t) + sizeof(bool) + sizeof(bool) +
                                  sizeof(uint8_t) + sizeof(bool) + sizeof(uint32_t) + sizeof(uint32_t) +
                                  sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(int8_t) +
-                                 sizeof(uint8_t) + sizeof(uint8_t) + sizeof(uint8_t);
+                                 sizeof(uint8_t) + sizeof(uint8_t) + sizeof(uint8_t) + sizeof(bool);
+
+struct VerticalArea {
+  uint16_t extent;  // across the columns
+  uint16_t length;  // along a column
+};
+
+// Columns hold whole characters and end clear of the status bar; the block of columns is centered.
+VerticalArea verticalArea(const GfxRenderer& renderer, const ReaderRenderSpec& spec) {
+  const int em = renderer.getLineHeight(spec.fontId, 1.0f);
+  const int step = em + spec.characterSpacing;
+  const int pitch = renderer.getLineHeight(spec.fontId, spec.lineCompression);
+  VerticalArea area{spec.viewportWidth, spec.viewportHeight};
+  if (em <= 0 || step <= 0 || pitch <= 0) return area;
+  const int characters = (spec.viewportHeight - em / 2 + spec.characterSpacing) / step;
+  if (characters > 0) area.length = static_cast<uint16_t>(characters * step - spec.characterSpacing);
+  const int lineBox = std::max(pitch, renderer.getLineHeight(spec.fontId));
+  const int spare = spec.viewportWidth - lineBox;
+  if (spare < 0) return area;
+  const int block = spare / pitch * pitch;  // from the first column to the last
+  const int lead = renderer.getFontAscenderSize(spec.fontId) - verticalText::ascentShare(em);
+  const int shift = (spec.viewportWidth - block - em) / 2 - lead;
+  area.extent = static_cast<uint16_t>(spec.viewportWidth - std::clamp(shift, 0, spare - block));
+  return area;
+}
+
+// Taiwan and Hong Kong center ，。 in the character cell; Japan and mainland China set them in its corner.
+bool centersPunctuation(const std::string_view language) {
+  return bookScript(language) == BookScript::TraditionalChinese;
+}
 }  // namespace
 
 // Out-of-line so the unique_ptr<ChapterHtmlSlimParser> in BuildContext can be
@@ -157,14 +189,14 @@ void Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
     LOG_DBG("SCT", "File not open for writing header");
     return;
   }
-  static_assert(HEADER_SIZE == sizeof(SECTION_FILE_VERSION) + sizeof(spec.fontId) + sizeof(spec.lineCompression) +
-                                   sizeof(spec.extraParagraphSpacing) + sizeof(spec.paragraphIndentSpaces) +
-                                   sizeof(spec.paragraphAlignment) + sizeof(spec.viewportWidth) +
-                                   sizeof(spec.viewportHeight) + sizeof(pageCount) + sizeof(spec.hyphenationEnabled) +
-                                   sizeof(spec.embeddedStyle) + sizeof(spec.imageRendering) +
-                                   sizeof(spec.focusReadingEnabled) + sizeof(spec.characterSpacing) +
-                                   sizeof(spec.wordSpacingPercent) + sizeof(spec.publisherFonts) + sizeof(uint32_t) +
-                                   sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t),
+  static_assert(HEADER_SIZE ==
+                    sizeof(SECTION_FILE_VERSION) + sizeof(spec.fontId) + sizeof(spec.lineCompression) +
+                        sizeof(spec.extraParagraphSpacing) + sizeof(spec.paragraphIndentSpaces) +
+                        sizeof(spec.paragraphAlignment) + sizeof(spec.viewportWidth) + sizeof(spec.viewportHeight) +
+                        sizeof(pageCount) + sizeof(spec.hyphenationEnabled) + sizeof(spec.embeddedStyle) +
+                        sizeof(spec.imageRendering) + sizeof(spec.focusReadingEnabled) + sizeof(spec.characterSpacing) +
+                        sizeof(spec.wordSpacingPercent) + sizeof(spec.publisherFonts) + sizeof(spec.verticalText) +
+                        sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t),
                 "Header size mismatch");
   // Written as the incomplete sentinel; finalizeBuild() patches it to
   // SECTION_FILE_VERSION as the last step, committing the file.
@@ -183,6 +215,7 @@ void Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
   serialization::writePod(file, spec.characterSpacing);
   serialization::writePod(file, spec.wordSpacingPercent);
   serialization::writePod(file, spec.publisherFonts);
+  serialization::writePod(file, spec.verticalText);
   serialization::writePod(file, pageCount);  // Placeholder for page count (will be initially 0, patched later)
   serialization::writePod(file, static_cast<uint32_t>(0));  // Placeholder for LUT offset (patched later)
   serialization::writePod(file, static_cast<uint32_t>(0));  // Placeholder for anchor map offset (patched later)
@@ -237,6 +270,8 @@ bool Section::loadSectionFile(const ReaderRenderSpec& spec) {
     serialization::readPod(file, fileCharacterSpacing);
     serialization::readPod(file, fileWordSpacingPercent);
     serialization::readPod(file, filePublisherFonts);
+    uint8_t fileVerticalText;
+    serialization::readPod(file, fileVerticalText);
 
     if (spec.fontId != fileFontId || spec.lineCompression != fileLineCompression ||
         spec.extraParagraphSpacing != fileExtraParagraphSpacing ||
@@ -245,7 +280,7 @@ bool Section::loadSectionFile(const ReaderRenderSpec& spec) {
         spec.hyphenationEnabled != fileHyphenationEnabled || spec.embeddedStyle != fileEmbeddedStyle ||
         spec.imageRendering != fileImageRendering || spec.focusReadingEnabled != fileFocusReadingEnabled ||
         spec.characterSpacing != fileCharacterSpacing || spec.wordSpacingPercent != fileWordSpacingPercent ||
-        spec.publisherFonts != filePublisherFonts) {
+        spec.publisherFonts != filePublisherFonts || spec.verticalText != (fileVerticalText != 0)) {
       file.close();
       LOG_ERR("SCT", "Deserialization failed: Parameters do not match");
       clearCache();
@@ -478,10 +513,11 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
   // captures the BuildContext pointer to append to its in-RAM LUT; build_ owns the
   // context for the parser's whole lifetime.
   BuildContext* ctxPtr = ctx.get();
+  const VerticalArea area = spec.verticalText ? verticalArea(renderer, spec) : VerticalArea{};
   ctx->parser = makeUniqueNoThrow<ChapterHtmlSlimParser>(
       epub, ctxPtr->parsePath, renderer, spec.fontId, spec.lineCompression, spec.extraParagraphSpacing,
-      spec.paragraphAlignment, spec.viewportWidth, spec.viewportHeight, spec.hyphenationEnabled,
-      spec.focusReadingEnabled,
+      spec.paragraphAlignment, spec.verticalText ? area.length : spec.viewportWidth,
+      spec.verticalText ? area.extent : spec.viewportHeight, spec.hyphenationEnabled, spec.focusReadingEnabled,
       [this, ctxPtr](std::unique_ptr<Page> page, const uint16_t paragraphIndex, const uint16_t listItemIndex,
                      const uint32_t visibleTextOffset) {
         ctxPtr->lut.push_back(
@@ -501,6 +537,7 @@ bool Section::startBuild(const ReaderRenderSpec& spec, const std::function<void(
   ctx->parser->setTextSpacing(spec.characterSpacing, spec.wordSpacingPercent);
   ctx->parser->setParagraphIndentSpaces(spec.paragraphIndentSpaces);
   ctx->parser->setPublisherFonts(spec.publisherFonts);
+  if (spec.verticalText) ctx->parser->setVerticalText(centersPunctuation(epub->getLanguage()));
   Hyphenator::setPreferredLanguage(epub->getLanguage());
   ComplexShaper::setDocumentLanguage(epub->getLanguage().c_str());
   build_ = std::move(ctx);
@@ -550,7 +587,8 @@ bool Section::hasHtmlCache() const {
 std::optional<uint16_t> Section::findAnchorDuringBuild(const std::string& anchor) const {
   if (!build_ || !build_->parser) return std::nullopt;
   for (const auto& [key, page] : build_->parser->getAnchors()) {
-    if (key == anchor) return page;
+    // The page being filled can still hand the anchor's paragraph to the next one.
+    if (key == anchor && page < builtPageCount_) return page;
   }
   return std::nullopt;
 }

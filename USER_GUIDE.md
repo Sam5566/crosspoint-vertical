@@ -220,7 +220,8 @@ Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **L
   - "Light" - The same default sleep screen, on a white background
   - "Custom" - Custom images from the SD card; see [Sleep Screen](#37-sleep-screen) below for more information
   - "Cover" - The book cover image
-  - "None" - A blank screen
+  - "Plain White" - A blank white screen
+  - "Plain Black" - A blank black screen
   - "Cover + Custom" - The book cover image while actively reading, falls back to "Custom" behavior otherwise
   - "Quick resume" - The text of the last page read will be displayed on the sleep screen and a moon icon is shown on the edge of the screen. Waking up the device will return to the same page of the opened book. This is useful for quickly resuming reading without waiting for the device to fully wake up and load the book.
   - "Transparent" - A transparent overlay image drawn over the current screen; see [Sleep Screen](#37-sleep-screen) below for more information
@@ -281,6 +282,12 @@ Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **L
 - **Reader Line Spacing**: Space added between lines, as a percentage of font size: 0%, +10%, +20% (default), +30%, +45%, +60%, or +75%.
 
 - **Reader Screen Margin**: Controls the screen margins in Reading Mode between 5 and 40 pixels in 5-pixel increments.
+- **Japanese / Chinese / Other Books** (Text Settings, Layout tab): Text direction for books in that language. "By Book" (default) uses what the book file asks for; "Horizontal" and "Vertical" override it. Vertical text runs in columns from right to left.
+
+- **Chinese Column Gap (Vertical)** (Text Settings, Layout tab): Space between the columns of Chinese books shown vertically; horizontal text is not affected: "Tight", "Medium" (default) or "Wide". A smaller gap fits more text on a page.
+- **This Book, Direction / Column Gap / Screen** (Text Settings, Layout tab, only while a book is open): The same choices for the open book alone. "Default" follows the settings for its language. "Clear Reading Cache" in the settings resets them.
+
+  A Chinese or Japanese book with a wrong or missing language tag is recognized from its text. If the chosen font has no Chinese or Japanese characters, the book is shown in an installed font that does.
 
 - **Reader Paragraph Alignment**: Set the alignment of paragraphs; options are "Justified" (default), "Left", "Center", or "Right".
 
@@ -299,6 +306,8 @@ Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **L
   - "Landscape CW" - Landscape, rotated clockwise
   - "Inverted" - Portrait, upside down
   - "Landscape CCW" - Landscape, rotated counter-clockwise
+
+- **Japanese, Vertical** (and the other language and text direction pairs): Set a separate screen orientation for those books. "Default" follows Reading Orientation. "Alphabet, Horizontal" (English, French, Russian, Arabic and other languages written with letters) starts as "Landscape CCW", for longer lines; the others start as "Default". Rotating the screen while reading such a book saves it here.
 
 - **Extra Paragraph Spacing**: Set how to handle paragraph breaks:
   
@@ -595,7 +604,8 @@ The **Sleep Screen** setting controls what is displayed when the device goes to 
 | **Cover + Custom** | The cover of the currently open book, shown only while actively reading. Falls back to **Custom** behavior when not reading. |
 | **Transparent**    | A BMP or PNG overlay drawn over the current screen. Supports PNG and 32-bit BGRA alpha transparency, and treats white as transparent in regular BMPs. Falls back to **Dark** if no valid overlay image is found. |
 | **Cover + Transparent** | The **Transparent** overlay drawn over the cover of the last opened book, from any screen. Falls back to **Transparent** behavior if there is no book cover, and to the plain cover if no valid overlay image is found. |
-| **None**           | A blank screen.                                                                                                              |
+| **Plain White**    | A blank white screen.                                                                                                        |
+| **Plain Black**    | A blank black screen.                                                                                                        |
 
 #### Cover settings
 
@@ -744,6 +754,8 @@ Available options include:
 - **Delete Book Cache** – Clear the cached layout data for the current book, forcing a re-index on next open.
 
 Press **Back** at any time to close the menu and return to your current page.
+
+The list menu and its screens always open upright, also over a page in landscape. The page keeps its direction. Screens drawn on the page, such as choosing a link or a word, keep the direction of the page.
 
 ### 5.1 Chapter Selection
 

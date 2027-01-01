@@ -43,6 +43,7 @@ struct MappedInputManager {
 struct ClipSelectionActivity {
   MappedInputManager mappedInput;
   int selected = 5, confirmed = -1;
+  bool vertical = false;
   bool handleButtons(uint8_t buttons) {
     if (buttons & Input::INPUT_CONFIRM) { confirmed = selected; return true; }
     selected += bool(buttons & Input::INPUT_RIGHT) - bool(buttons & Input::INPUT_LEFT);
@@ -90,6 +91,15 @@ int main() {
   poll(399, 0, Input::INPUT_LEFT);
   assert(activity.selected == 7);
   poll(410, 0, 0);
+  // Vertical text repeats along the column instead: Down steps, a held Right does not.
+  {
+    WordSelectionInput vertical;
+    const MappedInputManager down{0, 0, Input::INPUT_DOWN}, right{0, 0, Input::INPUT_RIGHT};
+    assert(vertical.pollButtons(down, 1000, true) == 0);
+    assert(vertical.pollButtons(down, 1500, true) == Input::INPUT_DOWN);
+    assert(vertical.pollButtons(right, 1600, true) == 0);
+    assert(vertical.pollButtons(right, 2600, true) == 0);
+  }
   // Overflow preserves the queued prefix and reports failure instead of overwriting it.
   RenderLock::busy = true;
   for (int i = 0; i < 17; ++i) poll(500 + i, Input::INPUT_RIGHT, 0);

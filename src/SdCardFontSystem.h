@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Epub/BookScript.h>
 #include <Epub/blocks/TextBlock.h>
 #include <HalStorage.h>  // HalFile (kept open for streamed TTFs)
 #include <SdCardFontManager.h>
@@ -40,6 +41,11 @@ class SdCardFontSystem {
   /// Also re-discovers if the registry has been marked dirty (e.g. by web upload).
   /// Settings previews can defer retries so the displayed family list stays stable.
   void ensureLoaded(GfxRenderer& renderer, bool retryUnavailable = true);
+
+  /// For a Chinese or Japanese book, switch to an installed family that has its
+  /// characters when the chosen one does not; any other book gets the chosen one.
+  /// The caller holds RenderLock.
+  void chooseBookFont(GfxRenderer& renderer, BookScript script);
 
   static bool supportsUiFont(const SdCardFontFamilyInfo& family);
 

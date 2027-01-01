@@ -181,10 +181,12 @@ void ActivityManager::loop() {
 
       ++screenVisit;
       ActivityResult pendingResult = std::move(currentActivity->result);
+      const auto coveredOrientation = currentActivity->coveredOrientation;
 
       // A missing book can pop the reader before it paints over the A4 splash.
       const bool cleanHome = BoardConfig::isEegoA4() && stackActivities.empty() && currentActivity->isReaderActivity();
       exitActivity(lock);
+      if (coveredOrientation) renderer.setOrientation(*coveredOrientation);
       pendingAction = PendingAction::None;
 
       if (stackActivities.empty()) {
@@ -235,6 +237,13 @@ void ActivityManager::loop() {
         // The parent's header back rect must not route taps on the pushed
         // screen (which may draw no header of its own).
         HeaderBackTapTarget::clear();
+        const auto orientation = renderer.getOrientation();
+        const bool landscape = orientation == GfxRenderer::Orientation::LandscapeClockwise ||
+                               orientation == GfxRenderer::Orientation::LandscapeCounterClockwise;
+        if (landscape && pendingActivity->prefersPortrait()) {
+          pendingActivity->coveredOrientation = orientation;
+          renderer.setOrientation(GfxRenderer::Orientation::Portrait);
+        }
         LOG_DBG("ACT", "Pushed to activity stack, new size = %zu", stackActivities.size());
       }
       ++screenVisit;

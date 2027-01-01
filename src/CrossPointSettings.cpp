@@ -2,6 +2,7 @@
 
 #include <BlePageTurnerJson.h>
 #include <BoardConfig.h>
+#include <HalStorage.h>
 #include <I18n.h>
 #include <Logging.h>
 #include <ObfuscationUtils.h>
@@ -203,6 +204,12 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   };
   forEachBaseSetting(visit);
 
+  // A rotation chosen before books had one per language still applies to all of them.
+  if (doc["rotationAlphabetHorizontal"].isNull() && orientation != PORTRAIT) {
+    rotationAlphabetHorizontal = 0;
+    needsResave = true;
+  }
+
   // Keep landscape swapping opt-in when loading older settings.
   if (doc["sideButtonFollowOrientation"].isNull()) {
     sideButtonFollowOrientation = 0;
@@ -353,11 +360,61 @@ CrossPointSettings::StatusBarSpec CrossPointSettings::statusBarSpec() const {
   return spec;
 }
 
+bool CrossPointSettings::usesVerticalText(const OpenBook& book) const {
+  if (book.direction != 0) return book.direction == WRITING_VERTICAL;
+  const auto direction = [&] {
+    switch (book.script) {
+      case BookScript::Japanese:
+        return directionJapanese;
+      case BookScript::TraditionalChinese:
+      case BookScript::SimplifiedChinese:
+        return directionChinese;
+      default:
+        return directionOther;
+    }
+  }();
+  return direction == WRITING_BY_BOOK ? book.declaresVertical : direction == WRITING_VERTICAL;
+}
+
+namespace {
+// The rotation setting for this kind of book; null means the general reading orientation.
+uint8_t CrossPointSettings::* rotationFor(const BookScript script, const bool vertical) {
+  using S = CrossPointSettings;
+  switch (script) {
+    case BookScript::Japanese:
+      return vertical ? &S::rotationJapaneseVertical : &S::rotationJapaneseHorizontal;
+    case BookScript::TraditionalChinese:
+    case BookScript::SimplifiedChinese:
+      return vertical ? &S::rotationChineseVertical : &S::rotationChineseHorizontal;
+    case BookScript::Alphabet:
+      return vertical ? &S::rotationOtherVertical : &S::rotationAlphabetHorizontal;
+    default:
+      return vertical ? &S::rotationOtherVertical : nullptr;
+  }
+}
+}  // namespace
+
+uint8_t CrossPointSettings::readingOrientation() const {
+  if (openBook.rotation != 0) return openBook.rotation - 1;
+  const auto rotation = rotationFor(openBook.script, usesVerticalText());
+  return rotation && this->*rotation != 0 ? this->*rotation - 1 : orientation;
+}
+
+void CrossPointSettings::setReadingOrientation(const uint8_t value) {
+  if (openBook.rotation != 0) {
+    openBook.rotation = value + 1;
+    saveBookSettings();
+  } else if (const auto rotation = rotationFor(openBook.script, usesVerticalText())) {
+    this->*rotation = value + 1;
+  } else {
+    orientation = value;
+  }
+}
+
 ReaderRenderSpec CrossPointSettings::readerRenderSpec(const uint16_t viewportWidth,
                                                       const uint16_t viewportHeight) const {
   ReaderRenderSpec spec;
   spec.fontId = getReaderFontId();
-  spec.lineCompression = getReaderLineCompression();
   spec.characterSpacing = getCharacterSpacing();
   spec.wordSpacingPercent = wordSpacing;
   spec.extraParagraphSpacing = extraParagraphSpacing != 0;
@@ -370,12 +427,58 @@ ReaderRenderSpec CrossPointSettings::readerRenderSpec(const uint16_t viewportWid
   // Same layout as Display, so switching between them keeps the section cache.
   spec.imageRendering = imageRendering == IMAGES_DISPLAY_BW ? static_cast<uint8_t>(IMAGES_DISPLAY) : imageRendering;
   spec.focusReadingEnabled = focusReadingEnabled != 0;
+  spec.verticalText = usesVerticalText();
+  spec.lineCompression = lineCompressionFor(openBook, spec.verticalText);
 #if CROSSPOINT_VECTOR_FONTS
   if (spec.embeddedStyle && publisherFonts <= static_cast<uint8_t>(PublisherFonts::All)) {
     spec.publisherFonts = static_cast<PublisherFonts>(publisherFonts);
   }
 #endif
   return spec;
+}
+
+namespace {
+constexpr uint8_t BOOK_SETTINGS_VERSION = 1;
+}
+
+void CrossPointSettings::openBookSettings(const std::string& cachePath) {
+  bookSettingsPath = cachePath + "/settings.bin";
+  openBook.direction = openBook.columnGap = openBook.rotation = 0;
+  HalFile file;
+  if (!Storage.exists(bookSettingsPath.c_str()) || !Storage.openFileForRead("CPS", bookSettingsPath, file)) return;
+  uint8_t data[4];
+  if (file.read(data, sizeof(data)) != static_cast<int>(sizeof(data)) || data[0] != BOOK_SETTINGS_VERSION) return;
+  if (data[1] < WRITING_DIRECTION_COUNT) openBook.direction = data[1];
+  if (data[2] <= COLUMN_GAP_COUNT) openBook.columnGap = data[2];
+  if (data[3] <= ORIENTATION_COUNT) openBook.rotation = data[3];
+}
+
+void CrossPointSettings::saveBookSettings() const {
+  if (bookSettingsPath.empty()) return;
+  if (openBook.direction == 0 && openBook.columnGap == 0 && openBook.rotation == 0) {
+    if (Storage.exists(bookSettingsPath.c_str())) Storage.remove(bookSettingsPath.c_str());
+    return;
+  }
+  const uint8_t data[4] = {BOOK_SETTINGS_VERSION, openBook.direction, openBook.columnGap, openBook.rotation};
+  const std::string tmp = bookSettingsPath + ".tmp";
+  bool written = false;
+  {
+    HalFile file;
+    written = Storage.openFileForWrite("CPS", tmp, file) && file.write(data, sizeof(data)) == sizeof(data);
+  }
+  if (!written || !Storage.replaceFile(tmp.c_str(), bookSettingsPath.c_str())) {
+    LOG_ERR("CPS", "Could not save the settings of this book");
+    Storage.remove(tmp.c_str());
+  }
+}
+
+float CrossPointSettings::lineCompressionFor(const OpenBook& book, const bool vertical) const {
+  if (!vertical) return getReaderLineCompression();
+  // Columns need wider gaps than lines: at the default 1.2 line spacing, a wide gap makes 1.68 em per column.
+  static constexpr float COLUMN_GAPS[COLUMN_GAP_COUNT] = {1.05f, 1.2f, 1.4f};
+  const bool chinese = book.script == BookScript::TraditionalChinese || book.script == BookScript::SimplifiedChinese;
+  const uint8_t gap = book.columnGap != 0 ? book.columnGap - 1 : chinese ? chineseColumnGap : COLUMN_GAP_WIDE;
+  return getReaderLineCompression() * COLUMN_GAPS[gap < COLUMN_GAP_COUNT ? gap : COLUMN_GAP_WIDE];
 }
 
 float CrossPointSettings::getReaderLineCompression() const {
@@ -420,8 +523,9 @@ int CrossPointSettings::getReaderFontId() const { return getReaderFontId(fontPoi
 
 int CrossPointSettings::getReaderFontId(const uint8_t pointSize) const {
   // Check SD card font first
-  if (sdFontFamilyName[0] != '\0' && sdFontIdResolver) {
-    int id = sdFontIdResolver(sdFontResolverCtx, sdFontFamilyName, pointSize);
+  const char* family = readerFontFamily();
+  if (family[0] != '\0' && sdFontIdResolver) {
+    int id = sdFontIdResolver(sdFontResolverCtx, family, pointSize);
     if (id != 0) return id;
     // Fall through to built-in if SD font not found
   }

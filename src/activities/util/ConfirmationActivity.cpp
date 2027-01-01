@@ -7,12 +7,14 @@
 
 ConfirmationActivity::ConfirmationActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                            const std::string& heading, const std::string& body,
-                                           const std::string& cancelLabel, const std::string& confirmLabel)
+                                           const std::string& cancelLabel, const std::string& confirmLabel,
+                                           const std::string& message)
     : Activity("Confirmation", renderer, mappedInput),
       heading(heading),
       body(body),
       cancelLabel(cancelLabel),
-      confirmLabel(confirmLabel) {}
+      confirmLabel(confirmLabel),
+      message(message) {}
 
 void ConfirmationActivity::onEnter() {
   Activity::onEnter();
@@ -30,6 +32,7 @@ void ConfirmationActivity::onEnter() {
     setResult(std::move(res));
     finish();
   });
+  confirmPopup.setMessage(message.c_str());
 
   requestUpdate(true);
 }

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <iterator>
 #include <utility>
 
 #include "components/themes/BaseTheme.h"
@@ -30,6 +31,12 @@ inline bool nearerWord(const Rect candidate, const Rect current, const int x, co
   return distance(candidate) < distance(current);
 }
 
+// Vertical text: the nearest column first, then the nearest word in it.
+inline bool nearerWordInColumns(const Rect candidate, const Rect current, const int x, const int y) {
+  const auto turned = [](const Rect rect) { return Rect{rect.y, rect.x, rect.height, rect.width}; };
+  return nearerWord(turned(candidate), turned(current), y, x);
+}
+
 inline Rect actions(const Rect safe, const int textTop, const int height, const int gap, const int preferredWidth = 0,
                     const int anchorX = 0, const int textBottom = 0, const int wordHeight = 0, const int handleSize = 0,
                     const int firstWordY = -1) {
@@ -50,6 +57,26 @@ inline Rect actions(const Rect safe, const int textTop, const int height, const 
   }
   popupY = std::max(safe.y, popupY);
   return Rect{std::clamp(anchorX, safe.x, safe.x + safe.width - width), popupY, width, height};
+}
+
+// Vertical text: above the selection, below it, or the first spot down the page clear of both handles.
+inline Rect actionsBesideColumns(const Rect safe, const Rect (&handles)[2], const int textTop, const int textBottom,
+                                 const int width, const int height, const int gap, const int anchorX) {
+  const int x = std::clamp(anchorX, safe.x, std::max(safe.x, safe.x + safe.width - width));
+  const int lowest = std::max(safe.y, safe.y + safe.height - height);
+  const auto fits = [&](const int y) {
+    if (y < safe.y || y > lowest) return false;
+    return std::none_of(std::begin(handles), std::end(handles), [&](const Rect& handle) {
+      return handle.x < x + width && handle.x + handle.width > x && handle.y < y + height &&
+             handle.y + handle.height > y;
+    });
+  };
+  if (fits(textTop - height - gap)) return Rect{x, textTop - height - gap, width, height};
+  if (fits(textBottom + gap)) return Rect{x, textBottom + gap, width, height};
+  for (int y = lowest; y >= safe.y; y -= std::max(1, gap)) {
+    if (fits(y)) return Rect{x, y, width, height};
+  }
+  return Rect{x, lowest, width, height};
 }
 
 inline Rect button(const Rect actions, const int index, const int padding, const int count = 3) {

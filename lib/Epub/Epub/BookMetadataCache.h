@@ -17,6 +17,8 @@ class BookMetadataCache {
     std::string language;
     std::string coverItemHref;
     std::string textReferenceHref;
+    bool verticalText = false;  // the book asks for vertical text
+    bool rightToLeft = false;   // pages run right to left and no writing mode is named; not saved
   };
 
   struct SpineEntry {
@@ -112,6 +114,9 @@ class BookMetadataCache {
   bool beginTocPass();
   void createTocEntry(const std::string& title, const std::string& href, const std::string& anchor, uint8_t level);
   bool endTocPass();
+  int pendingSpineCount() const { return spineCount; }
+  // Href of a spine item while the index is being built, after the OPF pass; empty on failure.
+  std::string pendingSpineHref(int index) const;
   bool endWrite();
   bool cleanupTmpFiles() const;
 

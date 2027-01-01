@@ -16,7 +16,8 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
     values[CrossPointSettings::CUSTOM] = StrId::STR_CUSTOM;
     values[CrossPointSettings::COVER] = StrId::STR_COVER;
     values[CrossPointSettings::COVER_CUSTOM] = StrId::STR_COVER_CUSTOM;
-    values[CrossPointSettings::BLANK] = StrId::STR_NONE_OPT;
+    values[CrossPointSettings::BLANK] = StrId::STR_PLAIN_WHITE;
+    values[CrossPointSettings::PLAIN_BLACK] = StrId::STR_PLAIN_BLACK;
     values[CrossPointSettings::QUICK_RESUME] = StrId::STR_QUICK_RESUME;
     values[CrossPointSettings::TRANSPARENT_CUSTOM] = StrId::STR_TRANSPARENT;
     values[CrossPointSettings::COVER_TRANSPARENT] = StrId::STR_COVER_TRANSPARENT;
@@ -96,6 +97,22 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                            CrossPointSettings::SCREEN_MARGIN_STEP},
                           "screenMargin", StrId::STR_CAT_READER)
            .withTextSettings());
+  emit(SettingInfo::Enum(StrId::STR_DIRECTION_JAPANESE, &CrossPointSettings::directionJapanese,
+                         {StrId::STR_WRITING_BY_BOOK, StrId::STR_WRITING_HORIZONTAL, StrId::STR_WRITING_VERTICAL},
+                         "directionJapanese", StrId::STR_CAT_READER)
+           .withTextSettings());
+  emit(SettingInfo::Enum(StrId::STR_DIRECTION_CHINESE, &CrossPointSettings::directionChinese,
+                         {StrId::STR_WRITING_BY_BOOK, StrId::STR_WRITING_HORIZONTAL, StrId::STR_WRITING_VERTICAL},
+                         "directionChinese", StrId::STR_CAT_READER)
+           .withTextSettings());
+  emit(SettingInfo::Enum(StrId::STR_CHINESE_COLUMN_GAP, &CrossPointSettings::chineseColumnGap,
+                         {StrId::STR_COLUMN_GAP_TIGHT, StrId::STR_COLUMN_GAP_MEDIUM, StrId::STR_COLUMN_GAP_WIDE},
+                         "chineseColumnGap", StrId::STR_CAT_READER)
+           .withTextSettings());
+  emit(SettingInfo::Enum(StrId::STR_DIRECTION_OTHER, &CrossPointSettings::directionOther,
+                         {StrId::STR_WRITING_BY_BOOK, StrId::STR_WRITING_HORIZONTAL, StrId::STR_WRITING_VERTICAL},
+                         "directionOther", StrId::STR_CAT_READER)
+           .withTextSettings());
   emit(SettingInfo::Enum(StrId::STR_PARA_ALIGNMENT, &CrossPointSettings::paragraphAlignment,
                          {StrId::STR_JUSTIFY, StrId::STR_ALIGN_LEFT, StrId::STR_CENTER, StrId::STR_ALIGN_RIGHT,
                           StrId::STR_BOOK_S_STYLE},
@@ -120,6 +137,29 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
       StrId::STR_ORIENTATION, &CrossPointSettings::orientation,
       {StrId::STR_PORTRAIT, StrId::STR_LANDSCAPE_CW, StrId::STR_ORIENTATION_INVERTED, StrId::STR_LANDSCAPE_CCW},
       "orientation", StrId::STR_CAT_READER));
+  struct Rotation {
+    StrId name;
+    uint8_t CrossPointSettings::* value;
+    const char* key;
+  };
+  static constexpr Rotation ROTATIONS[] = {
+      {StrId::STR_ROTATION_JAPANESE_HORIZONTAL, &CrossPointSettings::rotationJapaneseHorizontal,
+       "rotationJapaneseHorizontal"},
+      {StrId::STR_ROTATION_JAPANESE_VERTICAL, &CrossPointSettings::rotationJapaneseVertical,
+       "rotationJapaneseVertical"},
+      {StrId::STR_ROTATION_CHINESE_HORIZONTAL, &CrossPointSettings::rotationChineseHorizontal,
+       "rotationChineseHorizontal"},
+      {StrId::STR_ROTATION_CHINESE_VERTICAL, &CrossPointSettings::rotationChineseVertical, "rotationChineseVertical"},
+      {StrId::STR_ROTATION_ALPHABET_HORIZONTAL, &CrossPointSettings::rotationAlphabetHorizontal,
+       "rotationAlphabetHorizontal"},
+      {StrId::STR_ROTATION_OTHER_VERTICAL, &CrossPointSettings::rotationOtherVertical, "rotationOtherVertical"},
+  };
+  for (const auto& rotation : ROTATIONS) {
+    emit(SettingInfo::Enum(rotation.name, rotation.value,
+                           {StrId::STR_DEFAULT_VALUE, StrId::STR_PORTRAIT, StrId::STR_LANDSCAPE_CW,
+                            StrId::STR_ORIENTATION_INVERTED, StrId::STR_LANDSCAPE_CCW},
+                           rotation.key, StrId::STR_CAT_READER));
+  }
   emit(SettingInfo::Toggle(StrId::STR_EXTRA_SPACING, &CrossPointSettings::extraParagraphSpacing,
                            "extraParagraphSpacing", StrId::STR_CAT_READER)
            .withTextSettings());

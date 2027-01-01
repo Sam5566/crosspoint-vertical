@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <BlePageTurner.h>
 #include <BoardConfig.h>
+#include <Epub/BookScript.h>
 #include <Epub/ReaderRenderSpec.h>
 #include <PersistableStore.h>
 #include <SdCardFontRegistry.h>
@@ -31,6 +32,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     QUICK_RESUME = 6,
     TRANSPARENT_CUSTOM = 7,
     COVER_TRANSPARENT = 8,
+    PLAIN_BLACK = 9,
     SLEEP_SCREEN_MODE_COUNT
   };
   enum SLEEP_SCREEN_COVER_MODE { FIT = 0, CROP = 1, SLEEP_SCREEN_COVER_MODE_COUNT };
@@ -209,6 +211,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // UI Theme
   enum UI_THEME { CLASSIC = 0, LYRA = 1, LYRA_3_COVERS = 2, ROUNDEDRAFF = 3, COVER_GRID = 4 };
 
+  enum WRITING_DIRECTION { WRITING_BY_BOOK = 0, WRITING_HORIZONTAL = 1, WRITING_VERTICAL = 2, WRITING_DIRECTION_COUNT };
+  enum COLUMN_GAP { COLUMN_GAP_TIGHT = 0, COLUMN_GAP_MEDIUM = 1, COLUMN_GAP_WIDE = 2, COLUMN_GAP_COUNT };
+
   // Image rendering in EPUB reader. IMAGES_DISPLAY_BW lays images out like
   // IMAGES_DISPLAY but draws them as a B/W dither, so image pages skip the
   // extra grayscale refresh.
@@ -371,6 +376,21 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t embeddedStyle = 1;
   // Book-embedded @font-face fonts (PublisherFonts); PSRAM boards only.
   uint8_t publisherFonts = 1;
+  // Text direction per book language group (see BookScript.h): horizontal lines, or vertical columns
+  // from right to left
+  uint8_t directionJapanese = WRITING_BY_BOOK;
+  uint8_t directionChinese = WRITING_BY_BOOK;
+  uint8_t directionOther = WRITING_BY_BOOK;
+  // Gap between the columns of vertical Chinese; other languages always use the wide gap, for ruby.
+  uint8_t chineseColumnGap = COLUMN_GAP_MEDIUM;
+  // Screen rotation per language group and text direction: 0 follows `orientation`, else ORIENTATION + 1.
+  // Horizontal books in other languages always use `orientation`.
+  uint8_t rotationJapaneseHorizontal = 0;
+  uint8_t rotationJapaneseVertical = 0;
+  uint8_t rotationChineseHorizontal = 0;
+  uint8_t rotationChineseVertical = 0;
+  uint8_t rotationAlphabetHorizontal = LANDSCAPE_CCW + 1;  // longer lines on a small screen
+  uint8_t rotationOtherVertical = 0;
   // Focus Reading - emphasizes the first part of words with bold
   uint8_t focusReadingEnabled = 0;
   uint8_t readerMenuStyle = READER_MENU_LIST;
@@ -522,6 +542,33 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // passing it in keeps a spec from ever existing in a half-filled state.
   // Unlocked for the same reason as statusBarSpec(); see the note above.
   ReaderRenderSpec readerRenderSpec(uint16_t viewportWidth, uint16_t viewportHeight) const;
+
+  // The book being read, or read last (not saved). It picks the text direction and the screen rotation.
+  struct OpenBook {
+    BookScript script = BookScript::Other;
+    bool declaresVertical = false;
+    // This book's own choices, kept in its cache folder; 0 follows the settings for its language.
+    uint8_t direction = 0;  // WRITING_DIRECTION
+    uint8_t columnGap = 0;  // COLUMN_GAP + 1
+    uint8_t rotation = 0;   // ORIENTATION + 1
+  };
+  OpenBook openBook;
+  bool usesVerticalText() const { return usesVerticalText(openBook); }
+  bool usesVerticalText(const OpenBook& book) const;
+  // Line spacing for this kind of book; in vertical text it is the distance between columns.
+  float lineCompressionFor(const OpenBook& book, bool vertical) const;
+  uint8_t readingOrientation() const;
+  void setReadingOrientation(uint8_t value);
+  // cachePath: the open book's cache folder.
+  void openBookSettings(const std::string& cachePath);
+  void saveBookSettings() const;
+  void closeBookSettings() { bookSettingsPath.clear(); }
+  bool hasBookSettings() const { return !bookSettingsPath.empty(); }
+  std::string bookSettingsPath;  // empty when no book is open
+
+  // Font family used in place of the chosen one, for an open book it has no characters for (not saved).
+  char bookFontFamily[32] = "";
+  const char* readerFontFamily() const { return bookFontFamily[0] != '\0' ? bookFontFamily : sdFontFamilyName; }
 
   static const char* getFilePath() { return "/.crosspoint/settings.json"; }
   void toJson(JsonDocument& doc) const;

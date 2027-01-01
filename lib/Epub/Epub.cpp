@@ -21,6 +21,8 @@
 #include <string_view>
 #include <vector>
 
+#include "Epub/BookScript.h"
+#include "Epub/TextLanguage.h"
 #include "Epub/parsers/ContainerParser.h"
 #include "Epub/parsers/ContentOpfParser.h"
 #include "Epub/parsers/TocNavParser.h"
@@ -154,6 +156,11 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
   bookMetadata.title = utf8ComposeNfc(opfParser.title);
   bookMetadata.author = utf8ComposeNfc(opfParser.author);
   bookMetadata.language = opfParser.language;
+  bookMetadata.rightToLeft = opfParser.rightToLeft && !opfParser.verticalMode;
+  // Arabic and Hebrew books also run right to left, but their text is horizontal.
+  const BookScript script = bookScript(opfParser.language);
+  bookMetadata.verticalText = opfParser.verticalMode.value_or(opfParser.rightToLeft && script != BookScript::Alphabet &&
+                                                              script != BookScript::Other);
 
   if (metadataOnly) {
     LOG_DBG("EBP", "Successfully parsed package metadata");
@@ -224,6 +231,55 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
 
   LOG_DBG("EBP", "Successfully parsed content.opf");
   return true;
+}
+
+namespace {
+// Stops the inflater once the sample is large enough.
+class LanguageSink final : public Print {
+ public:
+  explicit LanguageSink(TextLanguage& text) : text(text) {}
+  size_t write(const uint8_t byte) override { return write(&byte, 1); }
+  size_t write(const uint8_t* data, const size_t size) override {
+    bytes += size;
+    return text.feed(data, size) && bytes < MAX_BYTES ? size : 0;
+  }
+
+ private:
+  static constexpr size_t MAX_BYTES = 128 * 1024;
+  TextLanguage& text;
+  size_t bytes = 0;
+};
+}  // namespace
+
+void Epub::correctLanguage(BookMetadataCache::BookMetadata& bookMetadata, ZipFile& zip) const {
+  const BookScript tagged = bookScript(bookMetadata.language);
+  if (tagged != BookScript::Alphabet && tagged != BookScript::Other) return;
+  if (bookMetadata.language.starts_with("ko")) return;  // can be full of hanja
+
+  // From the middle outward: a book's ends hold the cover, the copyright page and the notes.
+  TextLanguage text;
+  const int count = bookMetadataCache->pendingSpineCount();
+  constexpr int SAMPLES = 3;
+  constexpr int MORE_SAMPLES = 16;  // for a book whose first samples are pictures
+  int previous = -1;
+  for (int i = 0; i < SAMPLES + MORE_SAMPLES; ++i) {
+    if (i < SAMPLES ? text.enough() : !text.tooLittle()) break;
+    const int index = i == 0        ? count / 2
+                      : i < SAMPLES ? count * (i * 2 - 1) / 4
+                                    : (count - 1) * (i - SAMPLES) / (MORE_SAMPLES - 1);
+    if (index == previous) continue;
+    previous = index;
+    const std::string href = bookMetadataCache->pendingSpineHref(index);
+    if (href.empty()) continue;
+    text.restart();
+    LanguageSink sink(text);
+    zip.readFileToStream(FsHelpers::normalisePath(href).c_str(), sink, 1024, /*allowEarlyStop=*/true);
+  }
+  const char* tag = text.tag();
+  if (!tag) return;
+  LOG_INF("EBP", "Book is tagged '%s' but its text is %s", bookMetadata.language.c_str(), tag);
+  bookMetadata.language = tag;
+  bookMetadata.verticalText = bookMetadata.verticalText || bookMetadata.rightToLeft;
 }
 
 bool Epub::parseTocNcxFile(ZipFile* sharedZip) const {
@@ -686,7 +742,10 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
     LOG_ERR("EBP", "Could not end writing toc pass");
     return false;
   }
-  if (sharedZip) zip.close();
+  if (sharedZip) {
+    correctLanguage(bookMetadata, zip);
+    zip.close();
+  }
   LOG_DBG("EBP", "TOC pass completed in %lu ms", millis() - tocStart);
 
   // Close the cache files
@@ -845,6 +904,10 @@ const std::string& Epub::getLanguage() const {
   static std::string blank;
   if (!bookMetadataCache || !bookMetadataCache->isLoaded()) return blank;
   return bookMetadataCache->coreMetadata.language;
+}
+
+bool Epub::declaresVerticalText() const {
+  return bookMetadataCache && bookMetadataCache->isLoaded() && bookMetadataCache->coreMetadata.verticalText;
 }
 
 std::string Epub::getCoverBmpPath(bool cropped, bool originalThresholds) const {

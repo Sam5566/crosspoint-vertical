@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -124,6 +125,177 @@ class ChapterHtmlSlimParserTest : public ::testing::TestWithParam<const char*> {
     return selected;
   }
 };
+
+TEST_F(ChapterHtmlSlimParserTest, VerticalPagesKeepLineCoordinatesAndStoreLinksOnScreen) {
+  parser.setVerticalText(true);
+  const std::string html = "<html><body><p>\uFE41\u6F22\uFE42</p><p><a href=\"#note\">ab</a></p></body></html>";
+  const ScopedTempDir tempDir;
+  filepath = (tempDir.path() / "vertical.xhtml").string();
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(filepath.c_str(), "wb"));
+    ASSERT_EQ(file.write(html.data(), html.size()), html.size());
+  }
+  const auto cachePath = (tempDir.path() / "vertical.bin").string();
+  std::unique_ptr<Page> page;
+  parser.completePageFn = [&](std::unique_ptr<Page> built, auto, auto, auto) {
+    {
+      HalFile file;
+      ASSERT_TRUE(file.open(cachePath.c_str(), "wb"));
+      ASSERT_TRUE(built->serialize(file));
+    }
+    HalFile file;
+    ASSERT_TRUE(file.open(cachePath.c_str(), "rb"));
+    page = Page::deserialize(file);
+  };
+  ASSERT_TRUE(parser.parseAndBuildPages());
+  ASSERT_NE(page, nullptr);
+  EXPECT_EQ(page->verticalExtent, renderer.getScreenHeight());
+  EXPECT_TRUE(page->centeredPunctuation);
+
+  std::string text;
+  const PageLine* linkLine = nullptr;
+  for (const auto& element : page->elements) {
+    if (element->getTag() != TAG_PageLine) continue;
+    linkLine = static_cast<const PageLine*>(element.get());
+    for (uint16_t i = 0; i < linkLine->getBlock()->wordCount(); ++i) text += linkLine->getBlock()->wordText(i);
+  }
+  EXPECT_NE(text.find("\u300C\u6F22\u300D"), std::string::npos) << text;
+
+  ASSERT_EQ(page->links.size(), 1u);
+  const PageLink& link = page->links.front();
+  EXPECT_EQ(link.x + link.width, page->verticalExtent - linkLine->yPos);
+  EXPECT_EQ(link.height, 16);  // two 8 px glyphs, now down the column
+  page->render(renderer, 0, 0, 0);
+  EXPECT_EQ(renderer.verticalScopes, 1);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, VerticalColumnsKeepTheirSpacingAroundRuby) {
+  const auto columns = [&](const std::string& body) {
+    ChapterHtmlSlimParser vertical{nullptr, filepath, renderer, 0,  1.75f, false, 0,  800,     480,       false,
+                                   false,   {},       true,     "", "",    0,     {}, nullptr, &cssParser};
+    vertical.setVerticalText(false);
+    const std::string html = "<html><body>" + body + "</body></html>";
+    const ScopedTempDir tempDir;
+    filepath = (tempDir.path() / "ruby.xhtml").string();
+    {
+      HalFile file;
+      EXPECT_TRUE(file.open(filepath.c_str(), "wb"));
+      EXPECT_EQ(file.write(html.data(), html.size()), html.size());
+    }
+    std::vector<int> baselines;
+    vertical.completePageFn = [&](std::unique_ptr<Page> page, auto, auto, auto) {
+      for (const auto& element : page->elements) {
+        if (element->getTag() != TAG_PageLine) continue;
+        const auto& line = static_cast<const PageLine&>(*element);
+        baselines.push_back(line.yPos + line.getBlock()->getRubyShift(renderer.getFontAscenderSize(0)));
+      }
+    };
+    EXPECT_TRUE(vertical.parseAndBuildPages());
+    return baselines;
+  };
+  const auto plain = columns("<p>\u6F22</p><p>\u6F22</p><p>\u6F22</p>");
+  const auto ruby = columns("<p>\u6F22</p><p><ruby>\u6F22<rt>\u304B</rt></ruby></p><p>\u6F22</p>");
+  ASSERT_EQ(plain.size(), 3u);
+  EXPECT_EQ(ruby, plain);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, VerticalLinkStaysOnThePageOfItsLineWhenRubyLinesAreCarried) {
+  // Each paragraph: a line with a link, then ruby lines that widow control can carry to the next page.
+  std::string html = "<html><body>";
+  for (int i = 0; i < 40; ++i) {
+    html += "<p><a href=\"#n" + std::to_string(i) + "\">link</a></p><p>";
+    for (int k = 0; k < 2 + i % 3; ++k) html += "<ruby>\u6F22\u6F22\u6F22<rt>\u304B</rt></ruby>";
+    html += "</p>";
+  }
+  html += "</body></html>";
+  const ScopedTempDir tempDir;
+  filepath = (tempDir.path() / "carry.xhtml").string();
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(filepath.c_str(), "wb"));
+    ASSERT_EQ(file.write(html.data(), html.size()), html.size());
+  }
+  size_t links = 0;
+  for (int extent = 90; extent < 150; ++extent) {
+    ChapterHtmlSlimParser vertical{
+        nullptr, filepath, renderer, 0,  1.75f, false, 0,       30,        static_cast<uint16_t>(extent), false, false,
+        {},      true,     "",       "", 0,     {},    nullptr, &cssParser};
+    vertical.setVerticalText(false);
+    vertical.completePageFn = [&](std::unique_ptr<Page> page, auto, auto, auto) {
+      for (const PageLink& link : page->links) {
+        ++links;
+        const int middle = page->verticalExtent - (link.x + link.width / 2);
+        const bool onLinkLine = std::any_of(page->elements.begin(), page->elements.end(), [&](const auto& element) {
+          if (element->getTag() != TAG_PageLine) return false;
+          const auto& line = static_cast<const PageLine&>(*element);
+          return std::string(line.getBlock()->wordText(0)) == "link" && middle >= line.yPos && middle < line.yPos + 28;
+        });
+        EXPECT_TRUE(onLinkLine) << link.href << " extent " << extent;
+      }
+    };
+    EXPECT_TRUE(vertical.parseAndBuildPages());
+  }
+  EXPECT_EQ(links, 40u * 60u);
+}
+
+TEST_F(ChapterHtmlSlimParserTest, AnchorFollowsItsParagraphToTheNextPage) {
+  std::string html = "<html><body>";
+  for (int i = 0; i < 40; ++i) {
+    const std::string id = "n" + std::to_string(i);
+    html += "<p id=\"" + id + "\">" + id;
+    for (int k = 0; k < 3 + i % 9; ++k) html += " word";
+    html += "</p>";
+  }
+  html += "<p id=\"end\"></p></body></html>";
+  const ScopedTempDir tempDir;
+  filepath = (tempDir.path() / "anchors.xhtml").string();
+  {
+    HalFile file;
+    ASSERT_TRUE(file.open(filepath.c_str(), "wb"));
+    ASSERT_EQ(file.write(html.data(), html.size()), html.size());
+  }
+  for (const bool vertical : {false, true}) {
+    for (int extent = 90; extent < 150; ++extent) {
+      ChapterHtmlSlimParser chapter{
+          nullptr,   filepath, renderer, 0,    1.75f, false, 0, 60, static_cast<uint16_t>(extent),
+          false,     false,    {},       true, "",    "",    0, {}, nullptr,
+          &cssParser};
+      if (vertical) chapter.setVerticalText(false);
+      std::map<std::string, int> shown;
+      int pages = 0;
+      chapter.completePageFn = [&](std::unique_ptr<Page> page, auto, auto, auto) {
+        for (const auto& element : page->elements) {
+          if (element->getTag() != TAG_PageLine) continue;
+          const auto& block = *static_cast<const PageLine&>(*element).getBlock();
+          if (block.wordCount() > 0) shown.emplace(block.wordText(0), pages);
+        }
+        ++pages;
+      };
+      ASSERT_TRUE(chapter.parseAndBuildPages());
+      ASSERT_EQ(chapter.getAnchors().size(), 41u);
+      for (const auto& [id, page] : chapter.getAnchors()) {
+        EXPECT_LT(page, pages);
+        if (id != "end") EXPECT_EQ(page, shown.at(id)) << id << " extent " << extent;
+      }
+    }
+  }
+}
+
+TEST(PageRect, TurnsLineCoordinatesIntoColumns) {
+  Page page;
+  const PageRect flat = page.toPageRect(10, 20, 30, 40);
+  EXPECT_EQ(flat.x, 10);
+  EXPECT_EQ(flat.y, 20);
+  EXPECT_EQ(flat.width, 30);
+  EXPECT_EQ(flat.height, 40);
+  page.verticalExtent = 400;
+  const PageRect turned = page.toPageRect(10, 20, 30, 40);
+  EXPECT_EQ(turned.x, 340);
+  EXPECT_EQ(turned.y, 10);
+  EXPECT_EQ(turned.width, 40);
+  EXPECT_EQ(turned.height, 30);
+}
 
 TEST(ImageDimsProbe, ReadsBothGifSignaturesInFragmentedStreams) {
   for (const uint8_t version : {'7', '9'}) {

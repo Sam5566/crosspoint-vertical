@@ -11,6 +11,7 @@ class QrDisplayActivity final : public Activity {
       : Activity("QrDisplay", renderer, mappedInput), textPayload(textPayload) {}
 
   void onEnter() override;
+  bool prefersPortrait() const override { return true; }
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;

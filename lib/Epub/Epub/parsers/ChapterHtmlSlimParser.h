@@ -60,6 +60,8 @@ class ChapterHtmlSlimParser {
   int8_t characterSpacing = 0;
   uint8_t wordSpacingPercent = 100;
   PublisherFonts publisherFonts = PublisherFonts::Off;
+  bool verticalText = false;  // viewportWidth is then the column height, viewportHeight the page width
+  bool centeredPunctuation = false;
   uint8_t paragraphAlignment;
   uint16_t viewportWidth;
   uint16_t viewportHeight;
@@ -219,8 +221,9 @@ class ChapterHtmlSlimParser {
   // anchors needs ~28 KB contiguous, and a failed allocation aborts).
   int completedPageCount = 0;
   std::deque<std::pair<std::string, uint16_t>> anchorData;
-  std::string pendingAnchorId;          // deferred until after previous text block is flushed
-  std::vector<std::string> tocAnchors;  // the list of anchors that are TOC chapter boundaries
+  std::deque<uint16_t> anchorPositions;  // elements already on the page when each anchor was recorded
+  std::string pendingAnchorId;           // deferred until after previous text block is flushed
+  std::vector<std::string> tocAnchors;   // the list of anchors that are TOC chapter boundaries
   uint16_t xpathParagraphIndex = 0;
   uint16_t xpathListItemIndex = 0;
   // Canonical reading-position counter: zero-based Unicode codepoints in visible
@@ -264,6 +267,9 @@ class ChapterHtmlSlimParser {
   void flushPendingAnchor();
   void completeCurrentPage();
   void emitCurrentPage();
+  void recordPendingAnchor();
+  void moveAnchorsPastPage();
+  int rubyOverlap(const TextBlock& line) const;
   void noteContent(int top, int bottom);
   int lastLineGlyphBottom() const;
   void openBoxScope(BlockStyle& ownStyle, const CssStyle& cssStyle);
@@ -348,6 +354,11 @@ class ChapterHtmlSlimParser {
   }
   void setParagraphIndentSpaces(const uint8_t spaces) { paragraphIndentSpaces = spaces; }
   void setPublisherFonts(const PublisherFonts mode) { publisherFonts = mode; }
+  // Pass the viewport to the constructor with width and height swapped.
+  void setVerticalText(const bool centered) {
+    verticalText = true;
+    centeredPunctuation = centered;
+  }
 
   // One-shot parse: builds every page before returning (begin + step* + finish).
   bool parseAndBuildPages();

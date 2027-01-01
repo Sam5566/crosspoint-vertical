@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "CrossPointSettings.h"
 #include "TextSettingsPreview.h"
 #include "activities/UiTabListActivity.h"
 #include "components/OptionPopup.h"
@@ -25,6 +26,7 @@ class TextSettingsActivity final : public UiTabListActivity {
                        Tab initialTab = Tab::Family);
 
   void onEnter() override;
+  bool prefersPortrait() const override { return true; }
   void render(RenderLock&&) override;
 
  private:
@@ -38,6 +40,14 @@ class TextSettingsActivity final : public UiTabListActivity {
     ParaIndentation,
     Alignment,
     ScreenMargin,
+    DirectionJapanese,
+    DirectionChinese,
+    ChineseColumnGap,
+    DirectionOther,
+    // Only while a book is open.
+    BookDirection,
+    BookColumnGap,
+    BookRotation,
     Count
   };
   enum class StyleRow {
@@ -71,6 +81,30 @@ class TextSettingsActivity final : public UiTabListActivity {
   // installed point sizes. Call after any family change.
   void rebuildSizeList();
   void confirmLayoutRow(int row);
+  // The kind of book the selected row is about; the open book for every other row.
+  textsettings::PreviewSample previewSample() const;
+  void directionPopup(int row);
+  static constexpr uint8_t CrossPointSettings::OpenBook::* bookSettingOf(const int row) {
+    switch (static_cast<LayoutRow>(row)) {
+      case LayoutRow::BookDirection:
+        return &CrossPointSettings::OpenBook::direction;
+      case LayoutRow::BookColumnGap:
+        return &CrossPointSettings::OpenBook::columnGap;
+      default:
+        return &CrossPointSettings::OpenBook::rotation;
+    }
+  }
+  static constexpr uint8_t CrossPointSettings::* directionOf(const int row) {
+    switch (static_cast<LayoutRow>(row)) {
+      case LayoutRow::DirectionJapanese:
+        return &CrossPointSettings::directionJapanese;
+      case LayoutRow::DirectionChinese:
+        return &CrossPointSettings::directionChinese;
+      default:
+        return &CrossPointSettings::directionOther;
+    }
+  }
+  static std::pair<const StrId*, int> bookSettingLabels(LayoutRow row);
   void confirmStyleRow(int row);
   // Applies the row at the given list index for the active tab (Confirm and tap share this).
   void activateRow(int row);

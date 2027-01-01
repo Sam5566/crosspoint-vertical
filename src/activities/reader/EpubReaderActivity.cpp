@@ -85,7 +85,8 @@ int clippingWordFont(const GfxRenderer& renderer, const int fontId, const TextBl
 }
 
 Rect clippingWordRect(const GfxRenderer& renderer, const int fontId, const PageLine& line, const uint16_t i,
-                      const int top, const int left, const int wordWidth) {
+                      const int wordWidth) {
+  // The result is in the page's element coordinates; see Page::toPageRect.
   const auto& block = line.getBlock();
   const int wordFont = clippingWordFont(renderer, fontId, *block, i);
   const char* text = block->wordText(i);
@@ -97,10 +98,10 @@ Rect clippingWordRect(const GfxRenderer& renderer, const int fontId, const PageL
     width = std::min(width, static_cast<int>(block->wordXpos(i + 1) - block->wordXpos(i) - skipX));
   }
   const int lineFont = TextBlock::renderFontId(renderer, block->blockFontId(fontId), fontId);
-  return Rect{left + line.xPos + block->wordXpos(i) + skipX,
-              top + line.yPos + block->getRubyShift(renderer.getFontAscenderSize(lineFont)) +
-                  block->wordYOffset(renderer, fontId, i),
-              width, renderer.getLineHeight(wordFont)};
+  return Rect{
+      line.xPos + block->wordXpos(i) + skipX,
+      line.yPos + block->getRubyShift(renderer.getFontAscenderSize(lineFont)) + block->wordYOffset(renderer, fontId, i),
+      width, renderer.getLineHeight(wordFont)};
 }
 
 int clampPercent(int percent) {
@@ -241,6 +242,7 @@ ClipSelectionActivity::Selection lookupReturnSelectionFor(const ClippingResult& 
 
 EpubReaderActivity::~EpubReaderActivity() {
   ImageBlock::setExtractor(nullptr, nullptr);
+  SETTINGS.closeBookSettings();
   // ActivityManager destroys activities with its RenderLock already held;
   // taking another here self-deadlocks (renderingMutex is non-recursive).
   settleOverlayRefresh();
@@ -294,6 +296,14 @@ bool EpubReaderActivity::loadBook() {
   }
   epub = std::move(loadedEpub);
   vocabularyMetadata.reset();
+  {
+    RenderLock lock(*this);
+    SETTINGS.openBook = {bookScript(epub->getLanguage()), epub->declaresVerticalText()};
+    SETTINGS.openBookSettings(epub->getCachePath());
+    sdFontSystem.chooseBookFont(renderer, SETTINGS.openBook.script);
+    appliedOrientation = SETTINGS.readingOrientation();
+    ReaderUtils::applyOrientation(renderer, appliedOrientation);
+  }
 #if CROSSPOINT_VECTOR_FONTS
   bookFontSystem.open(epub, renderer);
 #endif
@@ -327,6 +337,8 @@ bool EpubReaderActivity::loadBook() {
       cachedChapterTotalPageCount = data[4] + (data[5] << 8);
       cachedVisibleTextOffset = static_cast<uint32_t>(data[6]) | (static_cast<uint32_t>(data[7]) << 8) |
                                 (static_cast<uint32_t>(data[8]) << 16) | (static_cast<uint32_t>(data[9]) << 24);
+      keptOffset = cachedVisibleTextOffset;
+      keptSpineIndex = currentSpineIndex;
     }
   }
 
@@ -386,14 +398,13 @@ void EpubReaderActivity::openReaderMenu() {
 
   startActivityForResult(std::make_unique<EpubReaderMenuActivity>(
                              renderer, mappedInput, epub->getTitle(), position.displayPage(), position.totalPages,
-                             bookProgressPercent, SETTINGS.orientation, !currentPageFootnotes.empty(),
+                             bookProgressPercent, SETTINGS.readingOrientation(), !currentPageFootnotes.empty(),
                              !cachedBookmarks.empty(), CLIPPINGS.hasClippings(), selectedMenuAction),
                          [this](const ActivityResult& result) {
                            const auto& menu = std::get<MenuResult>(result.data);
 
-                           if (SETTINGS.orientation != menu.orientation) {
-                             applyOrientation(menu.orientation);
-                           }
+                           // Also catches a change made in Text Settings, before the page is laid out again.
+                           applyOrientation(menu.orientation);
 
                            toggleAutoPageTurn(menu.pageTurnOption);
                            if (!result.isCancelled) {
@@ -808,8 +819,8 @@ void EpubReaderActivity::loop() {
   // Someone else turned the screen while this reader was stacked (the control
   // center's orientation tile). Reflow before the next render, or the page
   // would be drawn with a layout built for the previous frame size.
-  if (appliedOrientation != SETTINGS.orientation) {
-    applyOrientation(SETTINGS.orientation);
+  if (appliedOrientation != SETTINGS.readingOrientation()) {
+    applyOrientation(SETTINGS.readingOrientation());
     requestUpdate();
     return;
   }
@@ -1027,8 +1038,9 @@ void EpubReaderActivity::loop() {
     int touchX = 0;
     int touchY = 0;
     if (mappedInput.wasScreenTapped(touchX, touchY)) {
+      const bool vertical = SETTINGS.usesVerticalText();
       const auto* link = EpubReaderUtils::linkAtPoint(currentPageLinks, touchX, touchY, currentPageLinkMarginLeft,
-                                                      currentPageLinkMarginTop);
+                                                      currentPageLinkMarginTop, vertical);
       if (link) {
         navigateToHref(link->href, true);
         haptic_feedback::touchAction();
@@ -1152,8 +1164,8 @@ void EpubReaderActivity::loop() {
 
   if (longPress && SETTINGS.longPressButtonBehavior == SETTINGS.ORIENTATION_CHANGE) {
     const uint8_t newOrientation =
-        nextTriggered ? (SETTINGS.orientation - 1 + SETTINGS.ORIENTATION_COUNT) % SETTINGS.ORIENTATION_COUNT
-                      : (SETTINGS.orientation + 1) % SETTINGS.ORIENTATION_COUNT;
+        nextTriggered ? (SETTINGS.readingOrientation() - 1 + SETTINGS.ORIENTATION_COUNT) % SETTINGS.ORIENTATION_COUNT
+                      : (SETTINGS.readingOrientation() + 1) % SETTINGS.ORIENTATION_COUNT;
     applyOrientation(newOrientation);
     if (touch.prev || touch.next) haptic_feedback::touchAction(true);
     requestUpdate();
@@ -1396,10 +1408,12 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
           uint16_t backupSpine = currentSpineIndex;
           uint16_t backupPage = section->currentPage;
           uint16_t backupPageCount = section->pageCount;
+          const auto backupOffset = currentPlace();
           section.reset();
           epub->clearCache();
           epub->setupCacheDir();
-          if (!saveProgress(backupSpine, backupPage, backupPageCount)) {
+          SETTINGS.saveBookSettings();
+          if (!EpubReaderUtils::saveProgress(*epub, backupSpine, backupPage, backupPageCount, backupOffset)) {
             LOG_ERR("ERS", "Failed to save progress before cache clear");
           }
         }
@@ -1523,13 +1537,13 @@ bool EpubReaderActivity::launchKOReaderSync() {
 
 void EpubReaderActivity::applyInitialOrientation() {
   ReaderActivity::applyInitialOrientation();
-  appliedOrientation = SETTINGS.orientation;
+  appliedOrientation = SETTINGS.readingOrientation();
 }
 
 void EpubReaderActivity::applyOrientation(const uint8_t orientation) {
   // Also runs when SETTINGS already holds the new value but this layout was
   // built for the old one — that is what an external change looks like here.
-  if (SETTINGS.orientation == orientation && appliedOrientation == orientation) {
+  if (SETTINGS.readingOrientation() == orientation && appliedOrientation == orientation) {
     return;
   }
 
@@ -1541,11 +1555,11 @@ void EpubReaderActivity::applyOrientation(const uint8_t orientation) {
     nextPageNumber = section->currentPage;
   }
 
-  if (SETTINGS.orientation != orientation) {
-    SETTINGS.orientation = orientation;
+  if (SETTINGS.readingOrientation() != orientation) {
+    SETTINGS.setReadingOrientation(orientation);
     SETTINGS.saveToFile();
   }
-  ReaderUtils::applyOrientation(renderer, SETTINGS.orientation);
+  ReaderUtils::applyOrientation(renderer, SETTINGS.readingOrientation());
   appliedOrientation = orientation;
   section.reset();
 }
@@ -2193,8 +2207,8 @@ void EpubReaderActivity::clearDeferredReposition() {
 bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageCount) {
   std::optional<uint32_t> offset;
   if (section && spineIndex == currentSpineIndex && currentPage >= 0 && currentPage < section->pageCount) {
-    offset = (currentPage == section->currentPage && currentPageVisibleOffset.has_value())
-                 ? currentPageVisibleOffset
+    offset = currentPage == section->currentPage
+                 ? currentPlace()
                  : section->getVisibleTextOffsetForPage(static_cast<uint16_t>(currentPage));
   }
   return EpubReaderUtils::saveProgress(*epub, spineIndex, currentPage, pageCount, offset);
@@ -2203,8 +2217,22 @@ bool EpubReaderActivity::saveProgress(int spineIndex, int currentPage, int pageC
 void EpubReaderActivity::rememberCurrentContentOffset() {
   cachedVisibleTextOffset.reset();
   if (section && section->currentPage >= 0 && section->currentPage < section->pageCount) {
-    cachedVisibleTextOffset = section->getVisibleTextOffsetForPage(static_cast<uint16_t>(section->currentPage));
+    cachedVisibleTextOffset = currentPlace();
+    keptOffset = cachedVisibleTextOffset;
+    keptSpineIndex = currentSpineIndex;
   }
+}
+
+// The kept place if the current page shows it, else the start of the page.
+std::optional<uint32_t> EpubReaderActivity::currentPlace() {
+  const auto page = static_cast<uint16_t>(section->currentPage);
+  if (keptOffset.has_value()) {
+    if (keptSpineIndex == currentSpineIndex && section->getPageForVisibleTextOffset(*keptOffset) == page) {
+      return keptOffset;
+    }
+    keptOffset.reset();  // the page was turned
+  }
+  return section->getVisibleTextOffsetForPage(page);
 }
 
 void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int orientedMarginTop,
@@ -2542,8 +2570,10 @@ int EpubReaderActivity::clippingAtPoint(const Page& page, const int x, const int
                                                  style, block->getBlockStyle().characterSpacing);
       if (width <= 0) continue;
       const uint16_t index = wordIndex++;
-      const Rect rect =
-          clippingWordRect(renderer, fontId, line, i, top + SETTINGS.screenMargin, left + SETTINGS.screenMargin, width);
+      const Rect word = clippingWordRect(renderer, fontId, line, i, width);
+      PageRect rect = page.toPageRect(word.x, word.y, word.width, word.height);
+      rect.x += left + SETTINGS.screenMargin;
+      rect.y += top + SETTINGS.screenMargin;
       if (x < rect.x || x >= rect.x + rect.width || y < rect.y || y >= rect.y + rect.height) continue;
       const auto range = block->wordSourceRange(i);
       for (size_t j = 0; j < CLIPPINGS.clippingCount(); ++j) {
@@ -2598,6 +2628,10 @@ bool EpubReaderActivity::drawClippingHighlights(const Page& page, const int font
   };
 
   uint16_t pageWordIndex = 0;
+  const auto fillOnPage = [&](const int x, const int y, const int width, const int height) {
+    const PageRect rect = page.toPageRect(x, y, width, height);
+    fillHighlight(orientedMarginLeft + rect.x, orientedMarginTop + rect.y, rect.width, rect.height);
+  };
   for (const auto& element : page.elements) {
     if (element->getTag() != TAG_PageLine) continue;
     const auto& line = static_cast<const PageLine&>(*element);
@@ -2619,7 +2653,7 @@ bool EpubReaderActivity::drawClippingHighlights(const Page& page, const int font
         continue;
       }
 
-      const Rect rect = clippingWordRect(renderer, fontId, line, i, orientedMarginTop, orientedMarginLeft, width);
+      const Rect rect = clippingWordRect(renderer, fontId, line, i, width);
       const int x = rect.x;
       const int y = rect.y;
       width = rect.width;
@@ -2627,11 +2661,11 @@ bool EpubReaderActivity::drawClippingHighlights(const Page& page, const int font
         const int highlightRight = x + width;
         const int previousHighlightRight = previousHighlightX + previousHighlightWidth;
         if (hasPreviousHighlight && previousHighlightRight < x) {
-          fillHighlight(previousHighlightRight, y, x - previousHighlightRight, renderer.getLineHeight(fontId));
+          fillOnPage(previousHighlightRight, y, x - previousHighlightRight, renderer.getLineHeight(fontId));
         } else if (hasPreviousHighlight && highlightRight < previousHighlightX) {
-          fillHighlight(highlightRight, y, previousHighlightX - highlightRight, renderer.getLineHeight(fontId));
+          fillOnPage(highlightRight, y, previousHighlightX - highlightRight, renderer.getLineHeight(fontId));
         }
-        fillHighlight(x, y, width, renderer.getLineHeight(fontId));
+        fillOnPage(x, y, width, renderer.getLineHeight(fontId));
         previousHighlightX = x;
         previousHighlightWidth = width;
         hasPreviousHighlight = true;
@@ -2724,7 +2758,7 @@ std::string EpubReaderActivity::textRowValue(int row) const {
   static constexpr StrId kFamily[] = {StrId::STR_NOTO_SANS};
   switch (row) {
     case 0:
-      if (SETTINGS.sdFontFamilyName[0] != '\0') return SETTINGS.sdFontFamilyName;
+      if (SETTINGS.readerFontFamily()[0] != '\0') return SETTINGS.readerFontFamily();
       return I18N.get(kFamily[SETTINGS.fontFamily % CrossPointSettings::FONT_FAMILY_COUNT]);
     case 1:
       return std::to_string(SETTINGS.fontPointSize) + " pt";
@@ -2751,7 +2785,7 @@ void EpubReaderActivity::showTextRowPopup(const int row) {
   switch (row) {
     case 1: {
       // The point sizes the active family actually ships.
-      const auto sizes = readerFontPointSizes(&sdFontSystem.registry(), SETTINGS.sdFontFamilyName);
+      const auto sizes = readerFontPointSizes(&sdFontSystem.registry(), SETTINGS.readerFontFamily());
       if (sizes.empty()) return;
       std::vector<std::string> labels;
       labels.reserve(sizes.size());
@@ -3331,7 +3365,7 @@ std::string EpubReaderActivity::moreRowValue(int row) const {
   if (row < 0 || row >= static_cast<int>(moreItems.size())) return "";
   switch (moreItems[row].action) {
     case MA::ROTATE_SCREEN:
-      return I18N.get(kOrient[SETTINGS.orientation % CrossPointSettings::ORIENTATION_COUNT]);
+      return I18N.get(kOrient[SETTINGS.readingOrientation() % CrossPointSettings::ORIENTATION_COUNT]);
     case MA::AUTO_PAGE_TURN:
       return (autoTurnOption == 0 || autoTurnOption >= static_cast<int>(std::size(PAGE_TURN_RATES)))
                  ? std::string(tr(STR_STATE_OFF))
@@ -3356,8 +3390,8 @@ void EpubReaderActivity::activateMoreRow(int row) {
                                              StrId::STR_ORIENTATION_INVERTED, StrId::STR_LANDSCAPE_CCW};
       static_assert(std::size(kOrientIds) == CrossPointSettings::ORIENTATION_COUNT, "orientation options");
       overlayPopup.show(StrId::STR_ORIENTATION, kOrientIds, static_cast<int>(std::size(kOrientIds)),
-                        SETTINGS.orientation % CrossPointSettings::ORIENTATION_COUNT, [this](int idx) {
-                          if (idx == SETTINGS.orientation) return;
+                        SETTINGS.readingOrientation() % CrossPointSettings::ORIENTATION_COUNT, [this](int idx) {
+                          if (idx == SETTINGS.readingOrientation()) return;
                           applyOrientation(static_cast<uint8_t>(idx));
                           // The stored page is laid out for the old orientation.
                           discardOverlayPage();

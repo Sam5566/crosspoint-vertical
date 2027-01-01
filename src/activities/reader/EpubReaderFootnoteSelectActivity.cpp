@@ -72,17 +72,19 @@ void EpubReaderFootnoteSelectActivity::loop() {
   const unsigned long now = millis();
   const bool repeat =
       mappedInput.getHeldTime() >= WORD_REPEAT_START_MS && now - lastHorizontalMoveTime >= WORD_REPEAT_INTERVAL_MS;
-  const bool moveLeft = mappedInput.wasPressed(MappedInputManager::Button::ScreenLeft) ||
-                        (repeat && mappedInput.isPressed(MappedInputManager::Button::ScreenLeft));
-  const bool moveRight = mappedInput.wasPressed(MappedInputManager::Button::ScreenRight) ||
-                         (repeat && mappedInput.isPressed(MappedInputManager::Button::ScreenRight));
-  if ((moveLeft || mappedInput.wasPressed(MappedInputManager::Button::ScreenUp)) && selected > 0) {
+  // Columns run right to left, so the next link of a vertical page is to the left.
+  using Button = MappedInputManager::Button;
+  const Button previousButton = page->isVertical() ? Button::ScreenRight : Button::ScreenLeft;
+  const Button nextButton = page->isVertical() ? Button::ScreenLeft : Button::ScreenRight;
+  const bool movePrevious = mappedInput.wasPressed(previousButton) || (repeat && mappedInput.isPressed(previousButton));
+  const bool moveNext = mappedInput.wasPressed(nextButton) || (repeat && mappedInput.isPressed(nextButton));
+  if ((movePrevious || mappedInput.wasPressed(MappedInputManager::Button::ScreenUp)) && selected > 0) {
     selected--;
-    if (moveLeft) lastHorizontalMoveTime = now;
+    if (movePrevious) lastHorizontalMoveTime = now;
     requestUpdate();
-  } else if ((moveRight || mappedInput.wasPressed(MappedInputManager::Button::ScreenDown)) && hasNext) {
+  } else if ((moveNext || mappedInput.wasPressed(MappedInputManager::Button::ScreenDown)) && hasNext) {
     selected++;
-    if (moveRight) lastHorizontalMoveTime = now;
+    if (moveNext) lastHorizontalMoveTime = now;
     requestUpdate();
   }
 }

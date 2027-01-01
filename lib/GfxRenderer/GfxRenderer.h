@@ -53,6 +53,9 @@ class GfxRenderer {
   mutable bool absoluteGrayPlanes = false;
   bool ditherImagesInBw = false;
   Orientation orientation;
+  Orientation verticalOrientation_ = LandscapeCounterClockwise;
+  bool verticalText_ = false;
+  bool centeredPunctuation_ = false;
   bool fadingFix;
   uint8_t* frameBuffer = nullptr;
   uint32_t frameBufferLoans = 0;
@@ -234,6 +237,27 @@ class GfxRenderer {
   void setOrientation(const Orientation o) { orientation = o; }
   Orientation getOrientation() const { return orientation; }
 
+  // While alive, drawing uses a frame turned 90 degrees clockwise: x runs down the screen
+  // and y from its right edge to the left. Text drawn in it reads as vertical columns.
+  // getOrientation() and the screen size stay those of the screen: other tasks read them for input.
+  class VerticalTextScope {
+   public:
+    VerticalTextScope(GfxRenderer& renderer, bool centeredPunctuation);
+    ~VerticalTextScope();
+    VerticalTextScope(const VerticalTextScope&) = delete;
+    VerticalTextScope& operator=(const VerticalTextScope&) = delete;
+
+   private:
+    GfxRenderer& renderer_;
+    const std::array<int, 4> savedClip_;
+  };
+  bool isVerticalText() const { return verticalText_; }
+  // Frame that drawing coordinates refer to: the screen, or the turned frame of a VerticalTextScope.
+  Orientation drawOrientation() const { return verticalText_ ? verticalOrientation_ : orientation; }
+  int getDrawWidth() const;
+  int getDrawHeight() const;
+  bool centersVerticalPunctuation() const { return centeredPunctuation_; }
+
   // Fading fix control
   void setFadingFix(const bool enabled) { fadingFix = enabled; }
 
@@ -357,6 +381,8 @@ class GfxRenderer {
   enum class TextMeasureMode { Layout, Rendered };
   int getTextWidth(int fontId, const char* text, EpdFontFamily::Style style = EpdFontFamily::REGULAR,
                    BidiUtils::BidiBaseDir baseDir = BidiUtils::BidiBaseDir::AUTO) const;
+  // Draws a verticalText::isUprightNumber() side by side across the column, centered on `advance` of it.
+  void drawUprightNumber(int fontId, int x, int y, const char* digits, int advance, EpdFontFamily::Style style) const;
   void drawCenteredText(int fontId, int y, const char* text, bool black = true,
                         EpdFontFamily::Style style = EpdFontFamily::REGULAR,
                         BidiUtils::BidiBaseDir baseDir = BidiUtils::BidiBaseDir::AUTO) const;

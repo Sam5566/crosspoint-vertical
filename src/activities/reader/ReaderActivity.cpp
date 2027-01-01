@@ -47,7 +47,10 @@ std::unique_ptr<ReaderActivity> ReaderActivity::create(GfxRenderer& renderer, Ma
   return activity;
 }
 
-void ReaderActivity::applyInitialOrientation() { ReaderUtils::applyOrientation(renderer, SETTINGS.orientation); }
+void ReaderActivity::applyInitialOrientation() {
+  SETTINGS.openBook = {};
+  ReaderUtils::applyOrientation(renderer, SETTINGS.readingOrientation());
+}
 
 void ReaderActivity::disableFastInitialRefresh() { pagesUntilFullRefresh = 0; }
 

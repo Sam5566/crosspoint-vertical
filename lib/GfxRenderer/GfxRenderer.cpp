@@ -23,6 +23,7 @@
 #include "FontCacheManager.h"
 #include "GlyphBitmap.h"
 #include "ScaledGlyph.h"
+#include "VerticalText.h"
 
 #if CROSSPOINT_ACCELERATED_IMAGES
 #include "ImagePackedWriter.h"
@@ -302,6 +303,43 @@ void GfxRenderer::FrameBufferLoan::end() {
   }
 }
 
+GfxRenderer::VerticalTextScope::VerticalTextScope(GfxRenderer& renderer, const bool centeredPunctuation)
+    : renderer_(renderer), savedClip_(renderer.getClipRect()) {
+  const int width = renderer.getScreenWidth();
+  const int height = renderer.getScreenHeight();
+  const int left = std::clamp(savedClip_[0], 0, width);
+  const int top = std::clamp(savedClip_[1], 0, height);
+  const int right = std::clamp(savedClip_[0] + savedClip_[2], left, width);
+  const int bottom = std::clamp(savedClip_[1] + savedClip_[3], top, height);
+  switch (renderer.orientation) {
+    case Portrait:
+      renderer.verticalOrientation_ = LandscapeCounterClockwise;
+      break;
+    case LandscapeCounterClockwise:
+      renderer.verticalOrientation_ = PortraitInverted;
+      break;
+    case PortraitInverted:
+      renderer.verticalOrientation_ = LandscapeClockwise;
+      break;
+    case LandscapeClockwise:
+      renderer.verticalOrientation_ = Portrait;
+      break;
+  }
+  renderer.setClipRect(top, width - right, bottom - top, right - left);
+  renderer.verticalText_ = true;
+  renderer.centeredPunctuation_ = centeredPunctuation;
+}
+
+GfxRenderer::VerticalTextScope::~VerticalTextScope() {
+  renderer_.verticalText_ = false;
+  renderer_.centeredPunctuation_ = false;
+  renderer_.setClipRect(savedClip_[0], savedClip_[1], savedClip_[2], savedClip_[3]);
+}
+
+int GfxRenderer::getDrawWidth() const { return verticalText_ ? getScreenHeight() : getScreenWidth(); }
+
+int GfxRenderer::getDrawHeight() const { return verticalText_ ? getScreenWidth() : getScreenHeight(); }
+
 bool GfxRenderer::isFontCacheScanning() const { return fontCacheManager_ && fontCacheManager_->isScanning(); }
 
 void GfxRenderer::insertFont(const int fontId, EpdFontFamily font) {
@@ -508,6 +546,37 @@ static AlignedMemRect screenRectToAlignedMemRect(GfxRenderer::Orientation orient
 
 enum class TextRotation { None, Rotated90CW };
 
+// Frame for a glyph that stands upright in vertical text; false when it turns with the line.
+// The ink, advance and em are in drawn pixels (scaled by scaleNum/scaleDen).
+static bool verticalGlyphFrame(const GfxRenderer& renderer, const uint32_t cp, const EpdGlyph& glyph,
+                               const float fontSize, const int cursorX, const int cursorY, const verticalText::Ink& ink,
+                               const int scaleNum, const int scaleDen, glyphBitmap::Frame& frame) {
+  if (!renderer.isVerticalText()) return false;
+  const auto placement = verticalText::placementFor(cp, renderer.centersVerticalPunctuation());
+  if (placement == verticalText::Placement::Sideways) return false;
+  const int advance = fp4::toPixel(glyph.advanceX * scaleNum / scaleDen);
+  const int fontEm = static_cast<int>(fontSize * scaleNum / scaleDen + 0.5f);
+  const bool fullCell = advance * 10 >= fontEm * 8;
+  // A tall symbol without a full cell (‼, ⁇) would run into its neighbors; it turns with the line.
+  if (!fullCell && ink.height > advance) return false;
+  frame = verticalText::uprightFrame(placement, cursorX, cursorY, ink, advance, fullCell ? advance : fontEm);
+  return true;
+}
+
+static void drawUprightGlyph(const GfxRenderer& renderer, const GfxRenderer::RenderMode renderMode,
+                             const GlyphBitmapSource& source, const EpdGlyph& glyph, const glyphBitmap::Frame& frame,
+                             const bool pixelState) {
+  const int boxY = frame.y - (glyph.width - 1);
+  if (!renderer.glyphIntersectsStrip(frame.x, boxY, frame.x + glyph.height - 1, frame.y)) return;
+  if (source.index == GlyphBitmapSource::SOLID) {
+    renderer.fillRect(frame.x, boxY, glyph.height, glyph.width, pixelState);
+    return;
+  }
+  if (const uint8_t* bitmap = renderer.getGlyphBitmap(source, &glyph)) {
+    renderer.drawGlyphBitmap(bitmap, glyph.width, glyph.height, frame, source.font->is2Bit, renderMode, pixelState);
+  }
+}
+
 // Shared glyph rendering logic for normal and rotated text.
 // Coordinate mapping and cursor advance direction are selected at compile time via the template parameter.
 // Render a glyph scaled by scaleNum/scaleDen: 1/2 for SUP/SUB, 3/4 for small caps.
@@ -537,10 +606,18 @@ static void renderCharScaled(const GfxRenderer& renderer, GfxRenderer::RenderMod
   // pixel offset from the (already-shifted) cursor position.
   const int baseX = cursorX + glyph->left * scaleNum / scaleDen;
   const int baseY = cursorY - glyph->top * scaleNum / scaleDen;
-  if (!renderer.glyphIntersectsStrip(baseX, baseY, baseX + dstW - 1, baseY + dstH - 1)) return;
+  glyphBitmap::Frame frame{baseX, baseY, 1, 0, 0, 1};
+  const bool upright = verticalGlyphFrame(
+      renderer, cp, *glyph, fontFamily.getSizeInPixels(), cursorX, cursorY,
+      {glyph->left * scaleNum / scaleDen, glyph->top * scaleNum / scaleDen, dstW, dstH}, scaleNum, scaleDen, frame);
+  const int boxX = frame.x;
+  const int boxY = upright ? frame.y - (dstW - 1) : frame.y;
+  const int boxW = upright ? dstH : dstW;
+  const int boxH = upright ? dstW : dstH;
+  if (!renderer.glyphIntersectsStrip(boxX, boxY, boxX + boxW - 1, boxY + boxH - 1)) return;
 
   if (source.index == GlyphBitmapSource::SOLID) {
-    renderer.fillRect(baseX, baseY, dstW, dstH, pixelState);
+    renderer.fillRect(boxX, boxY, boxW, boxH, pixelState);
     return;
   }
   const uint8_t* bitmap = renderer.getGlyphBitmap(source, glyph);
@@ -568,8 +645,10 @@ static void renderCharScaled(const GfxRenderer& renderer, GfxRenderer::RenderMod
       anyInk = true;
     }
     if (!anyInk) continue;
-    const glyphBitmap::Frame frame{baseX, baseY + dstY, 1, 0, 0, 1};
-    renderer.drawGlyphBitmap(row, dstW, 1, frame, /*twoBit=*/true, renderMode, pixelState);
+    glyphBitmap::Frame rowFrame = frame;
+    rowFrame.x += frame.dyX * dstY;
+    rowFrame.y += frame.dyY * dstY;
+    renderer.drawGlyphBitmap(row, dstW, 1, rowFrame, /*twoBit=*/true, renderMode, pixelState);
   }
 }
 
@@ -592,6 +671,25 @@ static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode 
   const uint8_t height = glyph->height;
   const int left = glyph->left;
   const int top = glyph->top;
+
+  if constexpr (rotation == TextRotation::None) {
+    if (renderer.isVerticalText() && verticalText::isDash(cp)) {
+      // A rule on the column's axis over the whole advance, so that a double dash has no gap.
+      const int em = static_cast<int>(fontFamily.getSizeInPixels() + 0.5f);
+      const int y = cursorY - verticalText::axisAboveBaseline(em) - height / 2;
+      const int length = fp4::toPixel(glyph->advanceX);
+      if (renderer.glyphIntersectsStrip(cursorX, y, cursorX + length - 1, y + height - 1)) {
+        renderer.fillRect(cursorX, y, length, height, pixelState);
+      }
+      return;
+    }
+    glyphBitmap::Frame frame;
+    if (verticalGlyphFrame(renderer, cp, *glyph, fontFamily.getSizeInPixels(), cursorX, cursorY,
+                           {left, top, width, height}, 1, 1, frame)) {
+      drawUprightGlyph(renderer, renderMode, source, *glyph, frame, pixelState);
+      return;
+    }
+  }
 
   // Tiled-grayscale band culling: if this glyph's physical y-extent is entirely
   // outside the active strip, skip it before the expensive bitmap decode. This
@@ -651,12 +749,14 @@ void GfxRenderer::drawGlyphBitmap(const uint8_t* bitmap, const int width, const 
   // rotating its neighbours along each logical axis. Together these encode
   // the text rotation and the panel orientation as one orthogonal transform.
   glyphBitmap::Frame& physical = target.frame;
-  rotateCoordinates(orientation, frame.x, frame.y, &physical.x, &physical.y, panelWidth, panelHeight);
+  rotateCoordinates(drawOrientation(), frame.x, frame.y, &physical.x, &physical.y, panelWidth, panelHeight);
   int nextX, nextY;
-  rotateCoordinates(orientation, frame.x + frame.dxX, frame.y + frame.dxY, &nextX, &nextY, panelWidth, panelHeight);
+  rotateCoordinates(drawOrientation(), frame.x + frame.dxX, frame.y + frame.dxY, &nextX, &nextY, panelWidth,
+                    panelHeight);
   physical.dxX = nextX - physical.x;
   physical.dxY = nextY - physical.y;
-  rotateCoordinates(orientation, frame.x + frame.dyX, frame.y + frame.dyY, &nextX, &nextY, panelWidth, panelHeight);
+  rotateCoordinates(drawOrientation(), frame.x + frame.dyX, frame.y + frame.dyY, &nextX, &nextY, panelWidth,
+                    panelHeight);
   physical.dyX = nextX - physical.x;
   physical.dyY = nextY - physical.y;
 
@@ -680,7 +780,7 @@ void GfxRenderer::drawPixel(const int x, const int y, const bool state) const {
   int phyY = 0;
 
   // Note: this call should be inlined for better performance
-  rotateCoordinates(orientation, x, y, &phyX, &phyY, panelWidth, panelHeight);
+  rotateCoordinates(drawOrientation(), x, y, &phyX, &phyY, panelWidth, panelHeight);
 
   // Bounds checking against runtime panel dimensions
   if (phyX < 0 || phyX >= panelWidth || phyY < 0 || phyY >= panelHeight) {
@@ -753,7 +853,7 @@ int GfxRenderer::getTextWidth(const int fontId, const char* text, const EpdFontF
 
 void GfxRenderer::drawCenteredText(const int fontId, const int y, const char* text, const bool black,
                                    const EpdFontFamily::Style style, const BidiUtils::BidiBaseDir baseDir) const {
-  const int x = (getScreenWidth() - getTextWidth(fontId, text, style, baseDir)) / 2;
+  const int x = (getDrawWidth() - getTextWidth(fontId, text, style, baseDir)) / 2;
   drawText(fontId, x, y, text, black, style, baseDir);
 }
 
@@ -784,6 +884,38 @@ void GfxRenderer::drawText(const int fontId, const int x, const int y, const Lai
   std::string visual;
   const VisualText visualText = resolveLaidOutText(text, visual, baseDir, fontMap, resolvedFontId, style);
   drawVisualText(fontId, resolvedFontId, x, y, visualText.text, visualText.shaped, black, style, tracking);
+}
+
+void GfxRenderer::drawUprightNumber(const int fontId, const int x, const int y, const char* digits, const int advance,
+                                    const EpdFontFamily::Style style) const {
+  if (fontCacheManager_ && fontCacheManager_->isScanning()) {
+    fontCacheManager_->recordText(digits, fontId, style);
+    return;
+  }
+  const auto fontIt = fontMap.find(fontId);
+  if (fontIt == fontMap.end()) return;
+  const auto& font = fontIt->second;
+  const int em = static_cast<int>(font.getSizeInPixels() + 0.5f);
+  int width = 0;
+  int height = 0;
+  EpdGlyph scratch;
+  for (const char* c = digits; *c; ++c) {
+    if (const EpdGlyph* glyph = font.getGlyphMetrics(*c, scratch, style)) {
+      width += fp4::toPixel(glyph->advanceX);
+      height = std::max(height, static_cast<int>(glyph->top));
+    }
+  }
+  const RenderMode mode = absoluteGrayPlanes ? BW : renderMode;
+  int across = (em - width) / 2;
+  for (const char* c = digits; *c; ++c) {
+    GlyphBitmapSource source;
+    const EpdGlyph* glyph = font.getGlyphMetrics(*c, scratch, style, &source);
+    if (!glyph) continue;
+    const auto frame = verticalText::frameInCell(across + glyph->left, (advance - height) / 2 + height - glyph->top, x,
+                                                 y + getFontAscenderSize(fontId), em);
+    drawUprightGlyph(*this, mode, source, *glyph, frame, true);
+    across += fp4::toPixel(glyph->advanceX);
+  }
 }
 
 void GfxRenderer::drawVisualText(const int fontId, const int resolvedFontId, const int x, const int y,
@@ -843,6 +975,10 @@ void GfxRenderer::drawVisualText(const int fontId, const int resolvedFontId, con
       if (!font.hasCodepoint(cp, style)) continue;
       const auto combiningGlyph = font.getGlyph(cp, style);
       if (!combiningGlyph) continue;
+      if (verticalText_ && verticalText::placementFor(cp, false) == verticalText::Placement::VoicedMark) {
+        renderCharImpl<TextRotation::None>(*this, renderMode, font, cp, lastBaseX, yPos, black, style);
+        continue;
+      }
       const auto anchor = combiningMark::anchorFor(cp);
       const int raiseBy =
           combiningMark::raiseAboveBase(anchor, combiningGlyph->top, combiningGlyph->height, lastBaseTop);
@@ -1221,8 +1357,8 @@ void GfxRenderer::fillRectImpl(const int x, const int y, const int width, const 
   if (fontCacheManager_ && fontCacheManager_->isScanning()) return;
 
   // Clip in logical space.
-  const int screenW = getScreenWidth();
-  const int screenH = getScreenHeight();
+  const int screenW = getDrawWidth();
+  const int screenH = getDrawHeight();
   const int lx0 = std::max({0, x, clipLeft_});
   const int ly0 = std::max({0, y, clipTop_});
   const int lx1 = std::min({screenW, x + width, clipRight_});
@@ -1233,8 +1369,8 @@ void GfxRenderer::fillRectImpl(const int x, const int y, const int width, const 
   // The bounding rect in physical space is the rect we need to fill — rotation
   // is rigid (no shear/stretch) so the bbox of the two corners IS the rect.
   int paX, paY, pbX, pbY;
-  rotateCoordinates(orientation, lx0, ly0, &paX, &paY, panelWidth, panelHeight);
-  rotateCoordinates(orientation, lx1 - 1, ly1 - 1, &pbX, &pbY, panelWidth, panelHeight);
+  rotateCoordinates(drawOrientation(), lx0, ly0, &paX, &paY, panelWidth, panelHeight);
+  rotateCoordinates(drawOrientation(), lx1 - 1, ly1 - 1, &pbX, &pbY, panelWidth, panelHeight);
 
   const int phyX0 = std::min(paX, pbX);
   const int phyX1 = std::max(paX, pbX);  // inclusive
@@ -1294,7 +1430,7 @@ void GfxRenderer::fillRectImpl(const int x, const int y, const int width, const 
     // dlxPerPhyX / dlyPerPhyX: how logical (x, y) change as phyX increments
     // along a physical row. Derived from inverting rotateCoordinates.
     int dlxPerPhyX = 0, dlyPerPhyX = 0;
-    switch (orientation) {
+    switch (drawOrientation()) {
       case Portrait:
         dlxPerPhyX = 0;
         dlyPerPhyX = 1;
@@ -1322,7 +1458,7 @@ void GfxRenderer::fillRectImpl(const int x, const int y, const int width, const 
     for (int parityIdx = 0; parityIdx < 2; ++parityIdx) {
       const int samplePy = phyY0 + parityIdx;
       int lxBase = 0, lyBase = 0;
-      switch (orientation) {
+      switch (drawOrientation()) {
         case Portrait:
           lxBase = panelHeight - 1 - samplePy;
           lyBase = byteStart * 8;
@@ -1448,7 +1584,7 @@ void GfxRenderer::fillArc(const int maxRadius, const int cx, const int cy, const
     if (x < 0) break;
 
     const int py = cy + yDir * dy;
-    if (py < 0 || py >= getScreenHeight()) continue;
+    if (py < 0 || py >= getDrawHeight()) continue;
 
     int x0 = cx;
     int x1 = cx + xDir * x;
@@ -1544,10 +1680,10 @@ void GfxRenderer::fillRoundedRect(const int x, const int y, const int width, con
 void GfxRenderer::drawImage(const uint8_t bitmap[], const int x, const int y, const int width, const int height) const {
   int rotatedX = 0;
   int rotatedY = 0;
-  rotateCoordinates(orientation, x, y, &rotatedX, &rotatedY, panelWidth, panelHeight);
+  rotateCoordinates(drawOrientation(), x, y, &rotatedX, &rotatedY, panelWidth, panelHeight);
   // Rotate origin corner
   // The bitmap is unrotated, so use its physical blit dimensions.
-  switch (orientation) {
+  switch (drawOrientation()) {
     case Portrait:
       rotatedY -= height - 1;
       break;
@@ -1592,7 +1728,7 @@ imagePacked::Writer makeImagePackedWriter(const GfxRenderer& renderer, int width
   glyphBitmap::Target target{renderer.getWriteTarget(),  renderer.getDisplayWidth(), renderer.getDisplayWidthBytes(),
                              renderer.getWriteOriginY(), renderer.getWriteRows(),    {}};
   auto& frame = target.frame;
-  const auto orientation = renderer.getOrientation();
+  const auto orientation = renderer.drawOrientation();
   const int w = renderer.getDisplayWidth(), h = renderer.getDisplayHeight();
   rotateCoordinates(orientation, imageX, 0, &frame.x, &frame.y, w, h);
   int px, py;
@@ -1604,7 +1740,7 @@ imagePacked::Writer makeImagePackedWriter(const GfxRenderer& renderer, int width
   frame.dyY = py - frame.y;
   const auto clip = renderer.getClipRect();
   first = std::max({first, -imageX, clip[0] - imageX});
-  end = std::min({end, renderer.getScreenWidth() - imageX, clip[0] + clip[2] - imageX});
+  end = std::min({end, renderer.getDrawWidth() - imageX, clip[0] + clip[2] - imageX});
   const auto mode = renderer.getRenderMode();
   auto plane = glyphBitmap::Plane::BW;
   if (!monochrome) {
@@ -1623,7 +1759,7 @@ imagePacked::Writer makeImagePackedWriter(const GfxRenderer& renderer, int width
     }
   }
   return imagePacked::Writer(target, width, first, end, std::max(0, clip[1]),
-                             std::min(renderer.getScreenHeight(), clip[1] + clip[3]), plane,
+                             std::min(renderer.getDrawHeight(), clip[1] + clip[3]), plane,
                              renderer.grayPlanesAreAbsolute(), transparent, enabled);
 }
 }  // namespace
@@ -1696,7 +1832,7 @@ bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
       screenY = std::floor(screenY * scale);
     }
     screenY += y;  // the offset should not be scaled
-    if (screenY >= getScreenHeight()) {
+    if (screenY >= getDrawHeight()) {
       // Top-down: every later row is lower still. Bottom-up: later rows move up
       // onto the screen, so consume this one and keep going.
       if (bitmap.isTopDown()) break;
@@ -1728,7 +1864,7 @@ bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
         screenX = std::floor(screenX * scale);
       }
       screenX += x;  // the offset should not be scaled
-      if (screenX >= getScreenWidth()) {
+      if (screenX >= getDrawWidth()) {
         break;
       }
       if (screenX < 0) {
@@ -1802,7 +1938,7 @@ bool GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y,
     // Calculate screen Y based on whether BMP is top-down or bottom-up
     const int bmpYOffset = bitmap.isTopDown() ? bmpY : bitmap.getHeight() - 1 - bmpY;
     int screenY = y + (isScaled ? static_cast<int>(std::floor(bmpYOffset * scale)) : bmpYOffset);
-    if (screenY >= getScreenHeight()) {
+    if (screenY >= getDrawHeight()) {
       continue;  // Continue reading to keep row counter in sync
     }
     if (screenY < 0) {
@@ -1814,7 +1950,7 @@ bool GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y,
 #endif
     for (int bmpX = 0; bmpX < bitmap.getWidth(); bmpX++) {
       int screenX = x + (isScaled ? static_cast<int>(std::floor(bmpX * scale)) : bmpX);
-      if (screenX >= getScreenWidth()) {
+      if (screenX >= getDrawWidth()) {
         break;
       }
       if (screenX < 0) {
@@ -1856,8 +1992,8 @@ void GfxRenderer::preserveImagePolarity(const int x, const int y, const int widt
   if (lx0 >= lx1 || ly0 >= ly1) return;
 
   int ax, ay, bx, by;
-  rotateCoordinates(orientation, lx0, ly0, &ax, &ay, panelWidth, panelHeight);
-  rotateCoordinates(orientation, lx1 - 1, ly1 - 1, &bx, &by, panelWidth, panelHeight);
+  rotateCoordinates(drawOrientation(), lx0, ly0, &ax, &ay, panelWidth, panelHeight);
+  rotateCoordinates(drawOrientation(), lx1 - 1, ly1 - 1, &bx, &by, panelWidth, panelHeight);
 
   int left = std::max(0, std::min(ax, bx));
   int right = std::min(static_cast<int>(panelWidth) - 1, std::max(ax, bx));
@@ -1895,7 +2031,7 @@ void GfxRenderer::fillPolygon(const int* xPoints, const int* yPoints, int numPoi
 
   // Clip to screen
   if (minY < 0) minY = 0;
-  if (maxY >= getScreenHeight()) maxY = getScreenHeight() - 1;
+  if (maxY >= getDrawHeight()) maxY = getDrawHeight() - 1;
 
   // Allocate node buffer for scanline algorithm
   auto nodeX = makeUniqueNoThrow<int[]>(numPoints);
@@ -1931,7 +2067,7 @@ void GfxRenderer::fillPolygon(const int* xPoints, const int* yPoints, int numPoi
 
       // Clip to screen
       if (startX < 0) startX = 0;
-      if (endX >= getScreenWidth()) endX = getScreenWidth() - 1;
+      if (endX >= getDrawWidth()) endX = getDrawWidth() - 1;
 
       // Draw horizontal line
       for (int x = startX; x <= endX; x++) {
@@ -1994,8 +2130,8 @@ bool GfxRenderer::glyphIntersectsStrip(int x0, int y0, int x1, int y1) const {
   // orientations the physical bbox stays axis-aligned, so min/max of the two
   // rotated corners' Y bounds the glyph's physical y-extent.
   int ax, ay, bx, by;
-  rotateCoordinates(orientation, x0, y0, &ax, &ay, panelWidth, panelHeight);
-  rotateCoordinates(orientation, x1, y1, &bx, &by, panelWidth, panelHeight);
+  rotateCoordinates(drawOrientation(), x0, y0, &ax, &ay, panelWidth, panelHeight);
+  rotateCoordinates(drawOrientation(), x1, y1, &bx, &by, panelWidth, panelHeight);
   const int minY = ay < by ? ay : by;
   const int maxY = ay > by ? ay : by;
   return !(maxY < _stripY0 || minY >= _stripY0 + _stripRows);
@@ -2025,7 +2161,7 @@ void GfxRenderer::displayWindow(int x, int y, int width, int height) const {
     displayBuffer();
     return;
   }
-  const auto mem = screenRectToAlignedMemRect(orientation, x, y, width, height, panelWidth, panelHeight);
+  const auto mem = screenRectToAlignedMemRect(drawOrientation(), x, y, width, height, panelWidth, panelHeight);
   if (mem.valid) display.displayWindow(mem.x, mem.y, mem.w, mem.h, fadingFix);
 }
 
@@ -2053,7 +2189,7 @@ HalDisplay::GrayscaleCapabilities GfxRenderer::grayscaleCapabilities(HalDisplay:
 size_t GfxRenderer::readFramebufferRegion(int x, int y, int w, int h, uint8_t* dst, size_t dstCapacity) const {
   if (dst == nullptr || w <= 0 || h <= 0) return 0;
 
-  const AlignedMemRect mem = screenRectToAlignedMemRect(orientation, x, y, w, h, panelWidth, panelHeight);
+  const AlignedMemRect mem = screenRectToAlignedMemRect(drawOrientation(), x, y, w, h, panelWidth, panelHeight);
   if (!mem.valid) return 0;
 
   const size_t rowBytes = mem.w / 8;  // exact: mem.w is a multiple of 8
@@ -2071,7 +2207,7 @@ size_t GfxRenderer::readFramebufferRegion(int x, int y, int w, int h, uint8_t* d
 void GfxRenderer::writeFramebufferRegion(int x, int y, int w, int h, const uint8_t* src) {
   if (src == nullptr || w <= 0 || h <= 0) return;
 
-  const AlignedMemRect mem = screenRectToAlignedMemRect(orientation, x, y, w, h, panelWidth, panelHeight);
+  const AlignedMemRect mem = screenRectToAlignedMemRect(drawOrientation(), x, y, w, h, panelWidth, panelHeight);
   if (!mem.valid) return;
 
   const size_t rowBytes = mem.w / 8;  // exact: mem.w is a multiple of 8
@@ -2289,7 +2425,7 @@ static bool logicalRectToPhysicalBounds(GfxRenderer::Orientation orientation, in
 
 size_t GfxRenderer::getRegionByteSize(int lx, int ly, int lw, int lh) const {
   int x0, y0, x1, y1;
-  if (!logicalRectToPhysicalBounds(orientation, lx, ly, lw, lh, panelWidth, panelHeight, &x0, &y0, &x1, &y1)) {
+  if (!logicalRectToPhysicalBounds(drawOrientation(), lx, ly, lw, lh, panelWidth, panelHeight, &x0, &y0, &x1, &y1)) {
     return 0;
   }
   // x bounds are in pixels; widen to byte boundaries on either side so per-row
@@ -2303,7 +2439,7 @@ size_t GfxRenderer::getRegionByteSize(int lx, int ly, int lw, int lh) const {
 
 bool GfxRenderer::copyRegionToBuffer(int lx, int ly, int lw, int lh, uint8_t* buf, size_t bufSize) const {
   int x0, y0, x1, y1;
-  if (!logicalRectToPhysicalBounds(orientation, lx, ly, lw, lh, panelWidth, panelHeight, &x0, &y0, &x1, &y1)) {
+  if (!logicalRectToPhysicalBounds(drawOrientation(), lx, ly, lw, lh, panelWidth, panelHeight, &x0, &y0, &x1, &y1)) {
     return false;
   }
   const int byteX0 = x0 / 8;
@@ -2321,7 +2457,7 @@ bool GfxRenderer::copyRegionToBuffer(int lx, int ly, int lw, int lh, uint8_t* bu
 
 bool GfxRenderer::copyBufferToRegion(int lx, int ly, int lw, int lh, const uint8_t* buf, size_t bufSize) const {
   int x0, y0, x1, y1;
-  if (!logicalRectToPhysicalBounds(orientation, lx, ly, lw, lh, panelWidth, panelHeight, &x0, &y0, &x1, &y1)) {
+  if (!logicalRectToPhysicalBounds(drawOrientation(), lx, ly, lw, lh, panelWidth, panelHeight, &x0, &y0, &x1, &y1)) {
     return false;
   }
   const int byteX0 = x0 / 8;
@@ -2800,12 +2936,12 @@ bool GfxRenderer::displayGrayscaleBase(HalDisplay::GrayscaleMode mode, HalDispla
 }
 
 bool GfxRenderer::displayRetainedGrayscaleOverlay(int x, int y, int width, int height, bool restore) const {
-  if (x < 0 || y < 0 || width <= 0 || height <= 0 || x >= getScreenWidth() || y >= getScreenHeight() ||
-      width > getScreenWidth() - x || height > getScreenHeight() - y)
+  if (x < 0 || y < 0 || width <= 0 || height <= 0 || x >= getDrawWidth() || y >= getDrawHeight() ||
+      width > getDrawWidth() - x || height > getDrawHeight() - y)
     return false;
   int ax, ay, bx, by;
-  rotateCoordinates(orientation, x, y, &ax, &ay, panelWidth, panelHeight);
-  rotateCoordinates(orientation, x + width - 1, y + height - 1, &bx, &by, panelWidth, panelHeight);
+  rotateCoordinates(drawOrientation(), x, y, &ax, &ay, panelWidth, panelHeight);
+  rotateCoordinates(drawOrientation(), x + width - 1, y + height - 1, &bx, &by, panelWidth, panelHeight);
   const int x0 = std::min(ax, bx), y0 = std::min(ay, by);
   return display.displayRetainedGrayscaleOverlay(x0, y0, std::abs(ax - bx) + 1, std::abs(ay - by) + 1, restore);
 }

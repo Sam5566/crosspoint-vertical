@@ -47,6 +47,7 @@ class EpubReaderMenuActivity final : public UiListActivity {
                                   bool hasClippings, MenuAction& selectedAction);
 
   void onEnter() override;
+  bool prefersPortrait() const override { return true; }
   void onExit() override;
   void render(RenderLock&&) override;
   bool handleHomeGesture() override;

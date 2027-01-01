@@ -64,6 +64,9 @@ class OptionPopup {
     message = messageStr ? messageStr : "";
   }
 
+  // Adds a wrapped body below the headline. Call after show().
+  void setMessage(const char* messageStr) { message = messageStr ? messageStr : ""; }
+
   void show(StrId titleId, std::vector<std::string> options, int currentIndex, std::function<void(int)> onSelect) {
     title = I18N.get(titleId);
     headline.clear();

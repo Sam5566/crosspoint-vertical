@@ -1,3 +1,41 @@
+# CrossPoint Vertical
+
+An unofficial version of [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader) 2.1.0 with vertical text (縦書き / 直排): top to bottom, columns from right to left.
+
+**CrossPoint Reader is the work of the [CrossPoint Reader organization and its contributors](https://github.com/crosspoint-reader/crosspoint-reader/graphs/contributors).** This project only adds to it, and is not affiliated with or endorsed by them. Please report problems with this version here, not to CrossPoint.
+
+## What this version adds
+
+- Vertical text for Japanese and Chinese EPUBs, with ruby, upright short numbers, vertical punctuation, images, links, clippings and dictionary lookup.
+- Text direction by book, by language (Japanese, Chinese, other), or for one book only.
+- A separate screen direction for each language and text direction. Books in alphabets open in landscape by default, for longer lines.
+- Column gap setting for vertical Chinese.
+- Language detection for books with a wrong or missing language tag.
+- Plain white and plain black sleep screens.
+- If the SD card is taken out while the reader is on, it asks for the card and restarts when the card is back.
+- Reader menus open upright over a landscape page.
+
+See the [User Guide](./USER_GUIDE.md) for the settings.
+
+## Before you install
+
+- Tested on one device only: an Xteink X4 Classic. Other devices are untested. Use it at your own risk, and back up your reader first.
+- **Check for Updates** installs the official CrossPoint, which removes vertical text. The reader warns you first.
+- That warning also says an update overwrites the original Xteink system. This is true when the original system is still in the reader's second firmware slot; otherwise it overwrites whatever is there.
+- Chinese and Japanese need a font with those characters on the SD card.
+- There are no ready-made downloads here. See [Development quick start](#development-quick-start) to build it, and clone this repository instead of the official one. The installers and releases linked below are for the official CrossPoint.
+
+## Credits and license
+
+- [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader), MIT, Copyright (c) 2025 CrossPoint Reader organization. Almost all of the code here is theirs, and its full history is kept.
+- Earlier vertical-text versions studied for this work, all MIT: [crosspoint-jp](https://github.com/zrn-ns/crosspoint-jp) (Copyright (c) 2025 Dave Allie, aBER), whose list of characters that cannot start a line is used here; [Matcha Reader](https://github.com/eszter007/matcha-reader) (Copyright (c) 2025 CrossPoint Reader organization, 2026 Eszter Schuffert), for selecting words in vertical text; and [CrossMosa](https://github.com/anki630/crossmosa) (Copyright (c) 2025 Dave Allie).
+- The changes were written with the help of Claude (Anthropic).
+- The code is under the [MIT License](./LICENSE). Third-party parts keep their own licenses, and the built firmware is under GPLv3 because it includes wolfSSL, as explained in that file.
+
+The original CrossPoint README follows.
+
+---
+
 # CrossPoint Reader
 
 [![Fund contributors](https://img.shields.io/badge/%F0%9F%91%91_Fund_contributors-royalty.dev-BB953A?style=for-the-badge&labelColor=1a1a1a)](https://app.royalty.dev/crosspoint-reader/crosspoint-reader)

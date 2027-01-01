@@ -18,6 +18,19 @@ TEST(PageLinkTest, HitAreaIncludesFingerSlopAndMinimumWidth) {
   EXPECT_FALSE(link.contains(100, 76, 6, 28));
 }
 
+TEST(PageLinkTest, MinimumSizeFollowsTheColumnOnVerticalPages) {
+  PageLink link;
+  link.x = 100;
+  link.y = 50;
+  link.width = 20;
+  link.height = 8;
+
+  EXPECT_TRUE(link.contains(94, 40, 6, 28, true));
+  EXPECT_TRUE(link.contains(125, 67, 6, 28, true));
+  EXPECT_FALSE(link.contains(100, 39, 6, 28, true));
+  EXPECT_FALSE(link.contains(93, 50, 6, 28, true));
+}
+
 TEST(PageLinkTest, ConstructionZeroesTheWholeHrefBuffer) {
   // Page::serialize writes all FOOTNOTE_HREF_LEN bytes of href, while addLink copies only the
   // string. Bytes past the terminator must not carry whatever the allocation held before.

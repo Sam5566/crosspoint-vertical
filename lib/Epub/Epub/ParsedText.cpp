@@ -7,6 +7,7 @@
 #include <Memory.h>
 #include <TextScan.h>
 #include <Utf8.h>
+#include <VerticalText.h>
 
 #include <algorithm>
 #include <cmath>
@@ -103,7 +104,8 @@ std::vector<Hyphenator::BreakInfo> hangulLineEndBreaks(const std::string& word) 
 
 // Scans text for explicit hyphens or dashes and returns byte offsets where a line break is permitted right after
 // the hyphen/dash. Multi-character hyphen/dash runs are kept together as an indivisible unit.
-std::vector<size_t> explicitHyphenBreakByteOffsets(const std::string& text, const bool attachToPrevious) {
+std::vector<size_t> explicitHyphenBreakByteOffsets(const std::string& text, const bool attachToPrevious,
+                                                   const bool vertical) {
   std::vector<size_t> breakOffsets;
   const auto* ptr = reinterpret_cast<const unsigned char*>(text.c_str());
   const auto* const start = ptr;
@@ -126,7 +128,7 @@ std::vector<size_t> explicitHyphenBreakByteOffsets(const std::string& text, cons
         }
       }
 
-      if (hasLeadingContent && ptr < end && !CjkBreaks::isNoBreakBeforeCjkPunctuation(nextCp)) {
+      if (hasLeadingContent && ptr < end && !CjkBreaks::isNoBreakBeforeCjkPunctuation(nextCp, vertical)) {
         breakOffsets.push_back(static_cast<size_t>(ptr - start));
       }
       hasLeadingContent = true;
@@ -200,9 +202,10 @@ bool endsWithBreakableHyphen(const std::string_view token) {
 
 // True when a glued boundary after a hyphen/dash allows a line break before `nextToken`.
 // Closing punctuation (e.g., '.' after a closing em dash) must stay attached to the dash.
-bool allowsBreakAfterPreviousHyphen(const std::string_view prevToken, const std::string_view nextToken) {
+bool allowsBreakAfterPreviousHyphen(const std::string_view prevToken, const std::string_view nextToken,
+                                    const bool vertical) {
   return endsWithBreakableHyphen(prevToken) && !nextToken.empty() &&
-         !CjkBreaks::isNoBreakBeforeCjkPunctuation(firstCodepoint(nextToken));
+         !CjkBreaks::isNoBreakBeforeCjkPunctuation(firstCodepoint(nextToken), vertical);
 }
 
 // Focus Reading renders the first `focusBoundary` bytes of a token bold and the rest at the
@@ -499,7 +502,21 @@ void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle,
 
   const auto pushToken = [&](std::string_view token, const bool continues, const bool noSpaceBefore,
                              const uint8_t focusBoundary, const uint32_t tokenOffset) {
-    pushStyledToken(token, baseStyle, continues, noSpaceBefore, focusBoundary, tokenOffset, true);
+    const auto number = verticalText ? verticalText::numberInPunctuation(token) : verticalText::NumberSpan{};
+    if (number.length == 0 || number.length == token.size() || focusBoundary != 0) {
+      pushStyledToken(token, baseStyle, continues, noSpaceBefore, focusBoundary, tokenOffset, true);
+      return;
+    }
+    // Upright digits are drawn apart from the punctuation they must not be separated from.
+    bool first = true;
+    uint32_t offset = tokenOffset;
+    for (const auto part : {token.substr(0, number.start), token.substr(number.start, number.length),
+                            token.substr(number.start + number.length)}) {
+      if (part.empty()) continue;
+      pushStyledToken(part, baseStyle, first ? continues : true, first && noSpaceBefore, 0, offset, true);
+      offset = sourceOffsetAfter(offset, countCodepoints(part));
+      first = false;
+    }
   };
 
   bool effectiveAttachToPrevious = attachToPrevious;
@@ -508,11 +525,13 @@ void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle,
   // previous one in the source) may be turned into a gap-less break opportunity. When real
   // whitespace separated the two words, that space is content and must be rendered: Korean
   // is a space-delimited script written in Hangul, which utf8IsCjkBreakable() covers.
-  if (attachToPrevious && !words.empty() && allowsBreakAfterPreviousHyphen(wordStore.view(words.back()), word)) {
+  if (attachToPrevious && !words.empty() &&
+      allowsBreakAfterPreviousHyphen(wordStore.view(words.back()), word, verticalText)) {
     effectiveAttachToPrevious = true;
     effectiveNoSpaceBefore = true;
   } else if (attachToPrevious && !words.empty() &&
-             CjkBreaks::hasBreakOpportunityBetween(lastCodepoint(wordStore.view(words.back())), firstCodepoint(word))) {
+             CjkBreaks::hasBreakOpportunityBetween(lastCodepoint(wordStore.view(words.back())), firstCodepoint(word),
+                                                   verticalText)) {
     effectiveAttachToPrevious = false;
     effectiveNoSpaceBefore = true;
   }
@@ -541,7 +560,7 @@ void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle,
     wordVisibleOffsetDeltas.reserve(newCapacity);
   };
 
-  if (auto breakOffsets = CjkBreaks::characterBreakByteOffsets(word); !breakOffsets.empty()) {
+  if (auto breakOffsets = CjkBreaks::characterBreakByteOffsets(word, verticalText); !breakOffsets.empty()) {
     // CJK-heavy paragraphs can push hundreds of tiny tokens quickly when CSS toggles
     // inline styles. Reserve once up front to avoid repeated vector growth reallocations.
     ensureTokenCapacity(breakOffsets.size() + 1);
@@ -582,7 +601,8 @@ void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle,
   // Already-bold text should stay fully bold; focus splitting would make its suffix regular later.
   // Complex-script words never take a focus split: each half would shape on its own.
   if (!this->focusReadingEnabled || (baseStyle & EpdFontFamily::BOLD) != 0 || scan.complexScript) {
-    if (auto breakOffsets = explicitHyphenBreakByteOffsets(word, effectiveAttachToPrevious); !breakOffsets.empty()) {
+    if (auto breakOffsets = explicitHyphenBreakByteOffsets(word, effectiveAttachToPrevious, verticalText);
+        !breakOffsets.empty()) {
       ensureTokenCapacity(breakOffsets.size() + 1);
       bool firstToken = true;
       size_t tokenStart = 0;
@@ -691,8 +711,8 @@ void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle,
       // Every subsequent segment glues seamlessly to the prefix. After a visible explicit-hyphen
       // character, continues=true + noSpaceBefore=true records a breakable attachment: it may wrap,
       // but when it stays on the line it receives kerning only, never a space or justification.
-      const bool breakAfterPrev =
-          !isFirstSegment && !words.empty() && allowsBreakAfterPreviousHyphen(wordStore.view(words.back()), segment);
+      const bool breakAfterPrev = !isFirstSegment && !words.empty() &&
+                                  allowsBreakAfterPreviousHyphen(wordStore.view(words.back()), segment, verticalText);
       processSegment(segment, inWordSegment, isFirstSegment ? effectiveAttachToPrevious : true,
                      isFirstSegment ? effectiveNoSpaceBefore : breakAfterPrev);
 
@@ -706,8 +726,8 @@ void ParsedText::addWord(std::string word, const EpdFontFamily::Style fontStyle,
   // Process the final remaining segment
   size_t segmentLen = end - segmentStart;
   std::string_view segment(reinterpret_cast<const char*>(segmentStart), segmentLen);
-  const bool breakAfterPrev =
-      !isFirstSegment && !words.empty() && allowsBreakAfterPreviousHyphen(wordStore.view(words.back()), segment);
+  const bool breakAfterPrev = !isFirstSegment && !words.empty() &&
+                              allowsBreakAfterPreviousHyphen(wordStore.view(words.back()), segment, verticalText);
   processSegment(segment, inWordSegment, isFirstSegment ? effectiveAttachToPrevious : true,
                  isFirstSegment ? effectiveNoSpaceBefore : breakAfterPrev);
   if (wordStartsRtl) {
@@ -733,7 +753,29 @@ void ParsedText::setRubyForWordAt(size_t index, const std::string& ruby) {
   if (rubyTexts.size() <= index) {
     rubyTexts.resize(words.size());
   }
-  rubyTexts[index] = ruby;
+  rubyTexts[index] = utf8ComposeNfc(ruby);
+}
+
+// An annotation cannot wrap; one longer than the column would run off the page.
+void ParsedText::shortenLongRuby(const GfxRenderer& renderer, const int fontId, const int maxWidth) {
+  const auto widthOf = [&](const std::string& text) {
+    return renderer.getTextAdvanceX(fontId, text.c_str(), EpdFontFamily::SUP, blockStyle.characterSpacing);
+  };
+  for (std::string& ruby : rubyTexts) {
+    if (ruby.empty()) continue;
+    int width = widthOf(ruby);
+    while (width > maxWidth && !ruby.empty()) {
+      // Cut in proportion first, then a character at a time.
+      size_t length = std::min(ruby.size() * maxWidth / width, ruby.size() - 1);
+      while (length > 0 && (static_cast<uint8_t>(ruby[length]) & 0xC0) == 0x80) --length;
+      const bool marked = ruby.ends_with("\u2026");
+      if (marked) length = std::min(length, ruby.size() - 4);
+      while (length > 0 && (static_cast<uint8_t>(ruby[length]) & 0xC0) == 0x80) --length;
+      ruby.resize(length);
+      if (length > 0) ruby += "\u2026";
+      width = widthOf(ruby);
+    }
+  }
 }
 
 void ParsedText::setRubyGroupAt(size_t startIndex, size_t count, const std::string& ruby) {
@@ -741,7 +783,7 @@ void ParsedText::setRubyGroupAt(size_t startIndex, size_t count, const std::stri
   if (rubyTexts.size() <= startIndex) {
     rubyTexts.resize(words.size());
   }
-  rubyTexts[startIndex] = ruby;
+  rubyTexts[startIndex] = utf8ComposeNfc(ruby);
   for (size_t i = 1; i < count; i++) {
     size_t idx = startIndex + i;
     if (idx >= words.size()) break;
@@ -862,6 +904,7 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
   const int pageWidth = viewportWidth;
   const bool styleFirstLine = firstLineSmallCaps && !paragraphStartEmitted;
   if (styleFirstLine) markFirstLineCandidates(renderer, fontId, pageWidth);
+  if (verticalText) shortenLongRuby(renderer, fontId, pageWidth);
   auto wordWidths = calculateWordWidths(renderer, fontId);
 
   std::vector<size_t> lineBreakIndices;
@@ -1038,6 +1081,13 @@ std::vector<uint16_t> ParsedText::calculateWordWidths(const GfxRenderer& rendere
   for (size_t i = 0; i < words.size(); ++i) {
     wordWidths.push_back(measureFocusWordWidth(renderer, wordFontId(i, fontId), wordAt(i), getWordStyleAt(i),
                                                wordFocusBoundary[i], blockStyle.characterSpacing, wordSpacingPercent));
+    // An upright digit is taller than it is wide; give it the room of two.
+    if (verticalText && wordAt(i).size() == 1 &&
+        verticalText::isUprightNumber(wordAt(i), i > 0 ? lastCodepoint(wordAt(i - 1)) : 0,
+                                      i + 1 < words.size() ? firstCodepoint(wordAt(i + 1)) : 0) &&
+        (getWordStyleAt(i) & (EpdFontFamily::SUP | EpdFontFamily::SUB)) == 0) {
+      wordWidths.back() *= 2;
+    }
   }
 
   // Adjust widths for ruby groups to comply with JLReq standards

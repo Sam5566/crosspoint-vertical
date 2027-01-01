@@ -1,12 +1,39 @@
 #include "CjkBreaks.h"
 
 #include <Utf8.h>
+#include <VerticalText.h>
 
 #include "TokenBoundary.h"
 
 namespace CjkBreaks {
 
-bool isNoBreakBeforeCjkPunctuation(const uint32_t cp) {
+namespace {
+bool staysWithPreviousInColumn(const uint32_t cp) {
+  switch (cp) {
+    case 0x203C:  // ‼
+    case 0x2047:  // ⁇
+    case 0x2048:  // ⁈
+    case 0x2049:  // ⁉
+    case 0x3005:  // 々
+    case 0x301C:  // 〜
+    case 0x301F:  // 〟
+    case 0x303B:  // 〻
+    case 0x309D:  // ゝ
+    case 0x309E:  // ゞ
+    case 0x30FB:  // ・
+    case 0x30FC:  // ー
+    case 0x30FD:  // ヽ
+    case 0x30FE:  // ヾ
+    case 0xFF5E:  // ～
+      return true;
+    default:
+      return verticalText::isSmallKana(cp);
+  }
+}
+}  // namespace
+
+bool isNoBreakBeforeCjkPunctuation(const uint32_t cp, const bool vertical) {
+  if (vertical && staysWithPreviousInColumn(cp)) return true;
   if (TokenBoundary::allowsBreakAfterExplicitHyphen(cp)) {
     return true;
   }
@@ -77,27 +104,27 @@ bool isNoBreakAfterCjkPunctuation(const uint32_t cp) {
   }
 }
 
-bool boundaryAllowsBreak(const uint32_t leftCp, const uint32_t rightCp) {
+bool boundaryAllowsBreak(const uint32_t leftCp, const uint32_t rightCp, const bool vertical) {
   if (TokenBoundary::allowsBreakAfterExplicitHyphen(leftCp)) {
-    return !isNoBreakBeforeCjkPunctuation(rightCp);
+    return !isNoBreakBeforeCjkPunctuation(rightCp, vertical);
   }
   if (!utf8IsCjkBreakable(leftCp) && !utf8IsCjkBreakable(rightCp)) return false;
-  if (isNoBreakAfterCjkPunctuation(leftCp) || isNoBreakBeforeCjkPunctuation(rightCp)) return false;
+  if (isNoBreakAfterCjkPunctuation(leftCp) || isNoBreakBeforeCjkPunctuation(rightCp, vertical)) return false;
   if (utf8IsCombiningMark(rightCp)) return false;
   return true;
 }
 
 // Korean separates words with spaces, so a boundary touching Hangul is not a gap-less break inside
 // a line. hangulLineEndBreaks() still lets a Hangul word split there at a line end.
-bool hasBreakOpportunityBetween(const uint32_t leftCp, const uint32_t rightCp) {
+bool hasBreakOpportunityBetween(const uint32_t leftCp, const uint32_t rightCp, const bool vertical) {
   if (TokenBoundary::allowsBreakAfterExplicitHyphen(leftCp)) {
-    return boundaryAllowsBreak(leftCp, rightCp);
+    return boundaryAllowsBreak(leftCp, rightCp, vertical);
   }
   if (utf8IsHangul(leftCp) || utf8IsHangul(rightCp)) return false;
-  return boundaryAllowsBreak(leftCp, rightCp);
+  return boundaryAllowsBreak(leftCp, rightCp, vertical);
 }
 
-std::vector<size_t> characterBreakByteOffsets(const std::string& text) {
+std::vector<size_t> characterBreakByteOffsets(const std::string& text, const bool vertical) {
   const auto* ptr = reinterpret_cast<const unsigned char*>(text.c_str());
   const auto* const start = ptr;
   uint32_t previous = utf8NextCodepoint(&ptr);
@@ -112,7 +139,7 @@ std::vector<size_t> characterBreakByteOffsets(const std::string& text) {
     if (utf8IsCjkBreakable(current)) {
       hasCjkBreakable = true;
     }
-    if (hasBreakOpportunityBetween(previous, current)) {
+    if (hasBreakOpportunityBetween(previous, current, vertical)) {
       ++boundaryCount;
     }
     previous = current;
@@ -128,7 +155,7 @@ std::vector<size_t> characterBreakByteOffsets(const std::string& text) {
     const size_t offset = static_cast<size_t>(ptr - start);
     const uint32_t current = utf8NextCodepoint(&ptr);
     if (current == 0) break;
-    if (hasBreakOpportunityBetween(previous, current)) {
+    if (hasBreakOpportunityBetween(previous, current, vertical)) {
       allowedOffsets.push_back(offset);
     }
     previous = current;

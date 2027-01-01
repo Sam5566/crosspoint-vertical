@@ -62,7 +62,7 @@ uint32_t chapterBytes(const int i) {
 }
 
 // Writes book.bin through the cache's own writer; returns every chapter's cumulative size.
-std::vector<uint32_t> buildBook(const std::string& dir, const int spineCount) {
+std::vector<uint32_t> buildBook(const std::string& dir, const int spineCount, const bool vertical = false) {
   zipEntrySizes.clear();
   std::vector<uint32_t> cumulative;
   for (int i = 0; i < spineCount; i++) {
@@ -75,12 +75,25 @@ std::vector<uint32_t> buildBook(const std::string& dir, const int spineCount) {
   EXPECT_TRUE(cache.endContentOpfPass() && cache.beginTocPass());
   for (int i = 0; i < spineCount; i++) cache.createTocEntry("Chapter " + std::to_string(i), chapterHref(i), "", 1);
   EXPECT_TRUE(cache.endTocPass() && cache.endWrite());
-  EXPECT_TRUE(cache.buildBookBin("book.epub", {}));
+  BookMetadataCache::BookMetadata metadata;
+  metadata.verticalText = vertical;
+  EXPECT_TRUE(cache.buildBookBin("book.epub", metadata));
   EXPECT_TRUE(cache.cleanupTmpFiles());
   return cumulative;
 }
 
 }  // namespace
+
+TEST(BookMetadataCache, KeepsTheBooksTextDirection) {
+  for (const bool vertical : {false, true}) {
+    const ScopedTempDir tempDir;
+    const auto cacheDir = tempDir.path().string();
+    buildBook(cacheDir, 3, vertical);
+    BookMetadataCache cache(cacheDir);
+    ASSERT_TRUE(cache.load());
+    EXPECT_EQ(cache.coreMetadata.verticalText, vertical);
+  }
+}
 
 // A loaded book must not hold heap per chapter: 5,000 chapters may hold at most 1 KB more than 30.
 TEST(BookMetadataCacheHeap, ResidentHeapDoesNotGrowWithSpineCount) {
@@ -169,6 +182,21 @@ TEST(BookMetadataCacheSizes, CachedProgressReadsOnlyRequiredSpines) {
     std::filesystem::resize_file(tempDir.path() / "book.bin", 8);
     EXPECT_FALSE(BookMetadataCache::readProgressSizes(dir, 0, before, through, total, first));
   }
+}
+
+// Books typeset for vertical print use bracket forms that reader fonts lack.
+TEST(BookMetadataCache, StoresOrdinaryBracketsInTitles) {
+  const ScopedTempDir tempDir;
+  const auto cacheDir = tempDir.path().string();
+  zipEntrySizes = {{chapterHref(0), 10}};
+  BookMetadataCache cache(cacheDir);
+  ASSERT_TRUE(cache.beginWrite() && cache.beginContentOpfPass());
+  cache.createSpineEntry(chapterHref(0));
+  ASSERT_TRUE(cache.endContentOpfPass() && cache.beginTocPass());
+  cache.createTocEntry("︻第一章︼", chapterHref(0), "", 1);
+  ASSERT_TRUE(cache.endTocPass() && cache.endWrite() && cache.buildBookBin("book.epub", {}));
+  ASSERT_TRUE(cache.load());
+  EXPECT_EQ(cache.getTocEntry(0).title, "【第一章】");
 }
 
 // A nav title with soft hyphens (Calibre adds them to every HTML file) is stored without them.

@@ -238,6 +238,37 @@ void restartToHomeAfterStorageHandoff() {
   ESP.restart();
 }
 
+// Set when setup() found no card; loop() then waits for one.
+static bool waitingForCard = false;
+
+// The card is mounted once, at boot. Without it every book looks deleted, so the recent list would
+// empty itself, and a card put back is not readable until the next mount. Restart instead: setup()
+// asks for the card and everything is read from it again.
+static void restartIfCardRemoved() {
+  static unsigned long lastCheck = 0;
+  if (millis() - lastCheck < 1000) return;
+  lastCheck = millis();
+#ifdef SIMULATOR
+  const bool present = Storage.exists("/.crosspoint");
+#else
+  const bool present = Storage.cardResponds();
+#endif
+  if (present) return;
+  LOG_ERR("MAIN", "SD card was removed; restarting");
+  RenderLock lock;  // the restart draws a notice
+  silentRestart();
+}
+
+static void waitForCard() {
+  static unsigned long lastTry = millis();
+  if (millis() - lastTry < 5000) return;  // a failed try holds up the buttons for a moment
+  if (Storage.begin()) {
+    LOG_INF("MAIN", "SD card is back; restarting");
+    silentRestart();
+  }
+  lastTry = millis();
+}
+
 void toggleFrontlight() {
   if (!Frontlight.present()) return;
   const bool lightOn = !Frontlight.isOn();
@@ -772,7 +803,8 @@ void setup() {
   if (!Storage.begin()) {
     LOG_ERR("MAIN", "SD card initialization failed");
     setupDisplayAndFonts(isSilentReboot);
-    activityManager.goToFullScreenMessage("SD card error", EpdFontFamily::BOLD);
+    activityManager.goToFullScreenMessage(tr(STR_INSERT_SD_CARD), EpdFontFamily::BOLD);
+    waitingForCard = true;
     return;
   }
 
@@ -1044,9 +1076,16 @@ void loop() {
     return;
   }
 
+  if (waitingForCard) {
+    waitForCard();
+  } else if (!gpio.isPressed(HalGPIO::BTN_POWER) && (gpio.wasAnyPressed() || gpio.wasTouchActivity() || remoteActed)) {
+    // Not for the power button: waking from sleep mounts the card anyway.
+    restartIfCardRemoved();  // before the press reaches a screen that would find no books
+  }
+
   // After the exclusive-storage return: it saves settings to the SD card.
   handleSlideSwitch();
-  halTiltSensor.update(SETTINGS.tiltPageTurn, SETTINGS.orientation, activityManager.isReaderActivity());
+  halTiltSensor.update(SETTINGS.tiltPageTurn, SETTINGS.readingOrientation(), activityManager.isReaderActivity());
 
   // Under the render lock, so a step never overlaps the themes' gauge reads.
   static bool gaugeCapacityPending = true;

@@ -71,7 +71,8 @@ class ClipSelectionActivity final : public Activity {
   int firstAction() const { return lookupAvailable ? 0 : 1; }
   int actionCount() const { return mode == Mode::DefinitionLookup ? 1 : 3 - firstAction(); }
   int actionAt(int x, int y) const;
-  int closestInRow(uint16_t row, int centerX) const;
+  // center is measured along the line: x, or y in vertical text.
+  int closestInRow(uint16_t row, int center) const;
   int wordAt(int x, int y) const;
   int dragWordAt(int x, int y) const;
   bool selectionContains(int x, int y) const;
@@ -117,6 +118,7 @@ class ClipSelectionActivity final : public Activity {
   int rangeStart = -1;
   uint8_t currentPageOffset = 0;
   uint16_t rowCount = 0;
+  bool vertical = false;  // rows are columns of vertical text, numbered from the right
   bool touchDragSelecting = false;
   bool ignoreInitialTouch = false;
   int dragOffsetX = 0;

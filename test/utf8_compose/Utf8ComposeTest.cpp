@@ -195,3 +195,11 @@ TEST(Utf8ComposeNfcInPlace, PreservesMalformedAndTruncatedBytes) {
   utf8ComposeNfcInPlace(buffer);
   EXPECT_STREQ(buffer, "\xFF\xC3\xA9\xE1\x84");
 }
+
+TEST_P(Utf8ComposeNfc, ComposesKana) {
+  EXPECT_EQ(compose("\u304B\u3099\u304D"), "\u304C\u304D");
+  EXPECT_EQ(compose("\u306F\u309A\u30D5\u309A\u30DB\u3099"), "\u3071\u30D7\u30DC");
+  EXPECT_EQ(compose("\u3061\u3099\u3064\u3099\u3068\u3099"), "\u3062\u3065\u3069");
+  EXPECT_EQ(compose("\u3046\u3099\u30A6\u3099\u30F2\u3099\u309D\u3099"), "\u3094\u30F4\u30FA\u309E");
+  EXPECT_EQ(compose("\u3042\u3099\u304B\u309A"), "\u3042\u3099\u304B\u309A");  // no such characters
+}

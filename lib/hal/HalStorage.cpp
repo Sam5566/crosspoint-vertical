@@ -42,6 +42,18 @@ class HalStorage::StorageLock {
   ~StorageLock() { xSemaphoreGiveRecursive(HalStorage::getInstance().storageMutex); }
 };
 
+bool HalStorage::cardResponds() {
+  StorageLock lock;
+  auto* const card = SDCard.rawBlockDevice();
+  if (!card) return true;  // nothing to ask on this board
+  alignas(4) static uint8_t sector[512];
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    if (attempt > 0) delay(50);
+    if (card->readSector(0, sector)) return true;
+  }
+  return false;
+}
+
 void HalStorage::prepareForDeepSleep() {
   StorageLock lock;
   SDCard.shutdown();

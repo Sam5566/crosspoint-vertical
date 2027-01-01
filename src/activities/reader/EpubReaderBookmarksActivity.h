@@ -30,6 +30,7 @@ class EpubReaderBookmarksActivity final : public UiListActivity {
   explicit EpubReaderBookmarksActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                        const std::shared_ptr<Epub>& epub, const std::string& epubPath);
   void onEnter() override;
+  bool prefersPortrait() const override { return true; }
   void render(RenderLock&&) override;
 
  private:

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <optional>
 #include <string>
 
 #include "ContentOpfParser.h"
@@ -214,6 +215,27 @@ TEST(ContentOpfParserMetadata, NeverEntersManifestWhenMetadataElementIsMissing) 
   EXPECT_LT(parser.write(reinterpret_cast<const uint8_t*>(xml.data()), xml.size()), xml.size());
   EXPECT_EQ(Storage.writeOpens, 0);
   EXPECT_EQ(Storage.readOpens, 0);
+}
+
+TEST(ContentOpfParserDirection, ReadsPageProgressionAndWritingMode) {
+  const std::string cachePath = "/missing-cache";
+  const std::string basePath = "OPS/";
+  const auto check = [&](const std::string& meta, const std::string& spine, const bool rightToLeft,
+                         const std::optional<bool> verticalMode) {
+    const std::string xml =
+        "<package><metadata>" + meta + "</metadata><manifest/><spine" + spine + "></spine></package>";
+    Storage = {};
+    ContentOpfParser parser(cachePath, basePath, xml.size(), nullptr);
+    parse(parser, xml);
+    EXPECT_EQ(parser.rightToLeft, rightToLeft) << xml;
+    EXPECT_EQ(parser.verticalMode, verticalMode) << xml;
+  };
+  check("", "", false, std::nullopt);
+  check("", R"( toc="ncx" page-progression-direction="rtl")", true, std::nullopt);
+  check("", R"( page-progression-direction="ltr")", false, std::nullopt);
+  check(R"(<meta name="primary-writing-mode" content="vertical-rl"/>)", "", false, true);
+  check(R"(<meta name="primary-writing-mode" content="horizontal-rl"/>)", R"( page-progression-direction="rtl")", true,
+        false);
 }
 
 TEST(ContentOpfParserCover, ResolvesEpub2CoverWithoutReadingCacheStorage) {

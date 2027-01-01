@@ -5,6 +5,20 @@
 #include "Utf8ComposeTable.h"
 
 namespace {
+// Kana with a separate dakuten (U+3099) or handakuten (U+309A); 0 if the pair has no character of its own.
+uint32_t composeKana(const uint32_t base, const uint32_t mark) {
+  const bool katakana = base >= 0x30A1 && base <= 0x30FE;
+  const uint32_t kana = katakana ? base - 0x60 : base;
+  const bool haRow = kana >= 0x306F && kana <= 0x307B && (kana - 0x306F) % 3 == 0;
+  if (mark == 0x309A) return haRow ? base + 2 : 0;
+  if (haRow || (kana >= 0x304B && kana <= 0x3061 && kana % 2 == 1) || kana == 0x3064 || kana == 0x3066 ||
+      kana == 0x3068 || kana == 0x309D) {
+    return base + 1;
+  }
+  if (kana == 0x3046) return katakana ? 0x30F4 : 0x3094;
+  return katakana && kana >= 0x308F && kana <= 0x3092 ? base + 8 : 0;  // ヷヸヹヺ
+}
+
 // Look up canonical composition, including algorithmic Hangul LV / LVT pairs.
 uint32_t utf8ComposePair(const uint32_t base, const uint32_t mark) {
   if (base >= 0x1100 && base <= 0x1112 && mark >= 0x1161 && mark <= 0x1175) {
@@ -13,6 +27,7 @@ uint32_t utf8ComposePair(const uint32_t base, const uint32_t mark) {
   if (base >= 0xAC00 && base <= 0xD7A3 && (base - 0xAC00) % 28 == 0 && mark >= 0x11A8 && mark <= 0x11C2) {
     return base + mark - 0x11A7;
   }
+  if (mark == 0x3099 || mark == 0x309A) return composeKana(base, mark);
   if (!utf8IsCombiningMark(mark) || base > 0xFFFF || mark > 0xFFFF) return 0;
   int lo = 0;
   int hi = kUtf8ComposeTableSize - 1;
@@ -48,8 +63,12 @@ std::string utf8ComposeNfc(const std::string& in, bool (*onAbsorbed)(uint32_t, v
   // 0xE1 that is actually a non-composing codepoint (e.g. Georgian, Cherokee)
   // just falls through to the full pass below.
   bool maybeHasMarks = false;
-  for (const unsigned char c : in) {
-    if (c == 0xCC || c == 0xCD || c == 0xE1) {
+  for (size_t i = 0; i < in.size(); ++i) {
+    const auto c = static_cast<unsigned char>(in[i]);
+    // E3 82 99/9A is a separate kana mark.
+    const bool kanaMark =
+        c == 0xE3 && i + 2 < in.size() && in[i + 1] == '\x82' && (in[i + 2] == '\x99' || in[i + 2] == '\x9A');
+    if (c == 0xCC || c == 0xCD || c == 0xE1 || kanaMark) {
       maybeHasMarks = true;
       break;
     }

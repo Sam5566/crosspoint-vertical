@@ -11,6 +11,7 @@ class EpubReaderClippingListActivity final : public UiListActivity {
   EpubReaderClippingListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
 
   void onEnter() override;
+  bool prefersPortrait() const override { return true; }
   void render(RenderLock&&) override;
 
  private:

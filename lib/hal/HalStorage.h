@@ -23,6 +23,9 @@ class HalStorage {
  public:
   HalStorage();
   bool begin();
+  // Reads one sector from the card itself. False once it was taken out, also after it is put back:
+  // a card that lost power only answers again after a restart and begin().
+  bool cardResponds();
   // Stop the SD card for deep sleep: unmount, stop the SDMMC host, and release
   // the bus pads (no-op on SPI boards). Call only after all file users have
   // stopped; open HalFiles become invalid. A deep-sleep wake resets the MCU and

@@ -105,6 +105,12 @@ void RecentBooksStore::updatePath(const std::string& oldPath, const std::string&
 bool RecentBooksStore::isMissing(const RecentBook& book) { return !Storage.exists(book.path.c_str()); }
 
 bool RecentBooksStore::pruneMissing() {
+  // With the card out every book looks missing; saving that would wipe the history.
+  if (std::none_of(recentBooks.begin(), recentBooks.end(), &isMissing)) return false;
+  if (!Storage.exists("/.crosspoint")) return false;
+#ifndef SIMULATOR
+  if (!Storage.cardResponds()) return false;
+#endif
   const size_t before = recentBooks.size();
   recentBooks.erase(std::remove_if(recentBooks.begin(), recentBooks.end(), &isMissing), recentBooks.end());
   return recentBooks.size() != before;

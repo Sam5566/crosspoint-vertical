@@ -2,6 +2,10 @@
 
 #include <cstdint>
 
+struct CrossPointSettings {
+  struct OpenBook {};
+};
+
 struct DictionarySettingsStub {
   bool extraParagraphSpacing = false;
   uint8_t paragraphAlignment = 0;

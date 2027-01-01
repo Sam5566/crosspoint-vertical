@@ -26,14 +26,18 @@ class WordSelectionInput {
            (input.wasPressed(B::NavPrevious) ? INPUT_PREVIOUS : 0) | (input.wasPressed(B::NavNext) ? INPUT_NEXT : 0);
   }
 
-  uint8_t pollButtons(const MappedInputManager& input, const uint32_t now) {
+  // Holding a button repeats steps along the line: up and down in vertical text.
+  uint8_t pollButtons(const MappedInputManager& input, const uint32_t now, const bool vertical = false) {
+    using B = MappedInputManager::Button;
+    const uint8_t previous = vertical ? INPUT_UP : INPUT_LEFT;
+    const uint8_t next = vertical ? INPUT_DOWN : INPUT_RIGHT;
     uint8_t buttons = buttonEdges(input);
-    const uint8_t held = (input.isPressed(MappedInputManager::Button::ScreenLeft) ? INPUT_LEFT : 0) |
-                         (input.isPressed(MappedInputManager::Button::ScreenRight) ? INPUT_RIGHT : 0);
-    if (held != repeatingButton || (buttons & (INPUT_LEFT | INPUT_RIGHT))) {
+    const uint8_t held = (input.isPressed(vertical ? B::ScreenUp : B::ScreenLeft) ? previous : 0) |
+                         (input.isPressed(vertical ? B::ScreenDown : B::ScreenRight) ? next : 0);
+    if (held != repeatingButton || (buttons & (previous | next))) {
       repeatingButton = held;
       lastRepeat = now;
-    } else if ((held == INPUT_LEFT || held == INPUT_RIGHT) && now - lastRepeat >= BUTTON_REPEAT_MS) {
+    } else if ((held == previous || held == next) && now - lastRepeat >= BUTTON_REPEAT_MS) {
       buttons |= held;
       lastRepeat = now;
     }

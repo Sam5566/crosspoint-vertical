@@ -8,6 +8,7 @@
 #include <Memory.h>
 #include <MemoryManager.h>
 #include <Utf8.h>
+#include <VerticalText.h>
 #include <XmlParserUtils.h>
 #include <expat.h>
 
@@ -476,16 +477,45 @@ void ChapterHtmlSlimParser::flushPendingAnchor() {
   }
 
   // Record deferred anchor after previous block is flushed (and any TOC page break)
-  anchorData.push_back({std::move(pendingAnchorId), static_cast<uint16_t>(completedPageCount)});
+  recordPendingAnchor();
   pendingAnchorId.clear();
 }
 
+void ChapterHtmlSlimParser::recordPendingAnchor() {
+  anchorData.push_back({std::move(pendingAnchorId), static_cast<uint16_t>(completedPageCount)});
+  anchorPositions.push_back(currentPage ? static_cast<uint16_t>(currentPage->elements.size()) : 0);
+}
+
+// An anchor whose first line did not stay on the finished page belongs to the next one.
+void ChapterHtmlSlimParser::moveAnchorsPastPage() {
+  const size_t placed = currentPage ? currentPage->elements.size() : 0;
+  if (placed == 0) return;
+  for (size_t i = anchorData.size(); i-- > 0 && anchorData[i].second == completedPageCount;) {
+    if (anchorPositions[i] < placed) continue;
+    anchorPositions[i] = static_cast<uint16_t>(anchorPositions[i] - placed);
+    ++anchorData[i].second;
+  }
+}
+
 void ChapterHtmlSlimParser::emitCurrentPage() {
+  moveAnchorsPastPage();
   // Open boxes are sliced at the page break and continue on the next page.
   for (BoxScope& box : boxScopes) {
     emitBoxSegment(box, false);
     if (box.top >= 0) box.continued = true;
     box.top = box.bottom = -1;
+  }
+  if (verticalText && currentPage) {
+    currentPage->verticalExtent = viewportHeight;
+    currentPage->centeredPunctuation = centeredPunctuation;
+    // Links are hit-tested on screen, so they leave the parser in page coordinates.
+    for (PageLink& link : currentPage->links) {
+      const PageRect rect = currentPage->toPageRect(link.x, link.y, link.width, link.height);
+      link.x = static_cast<int16_t>(rect.x);
+      link.y = static_cast<int16_t>(rect.y);
+      link.width = static_cast<int16_t>(rect.width);
+      link.height = static_cast<int16_t>(rect.height);
+    }
   }
   completePageFn(std::move(currentPage), xpathParagraphIndex, xpathListItemIndex, currentPageVisibleOffset);
   recentLineCount = 0;
@@ -639,7 +669,7 @@ void ChapterHtmlSlimParser::applyFirstLineStyle(const char* tagName, const std::
 
 void ChapterHtmlSlimParser::armFirstLetterDropCap(const char* tagName, const std::string& classAttr,
                                                   const char* idAttr) {
-  if (!cssParser || !cssParser->hasPseudoElementRules() || tableDepth > 0 || dropCap.length > 0) return;
+  if (!cssParser || !cssParser->hasPseudoElementRules() || verticalText || tableDepth > 0 || dropCap.length > 0) return;
   const auto elementDepth = static_cast<size_t>(depth);
   const CssStyle firstLetter =
       cssParser->resolveStyle(tagName, classAttr, idAttr, cssAncestors.data(),
@@ -924,6 +954,7 @@ void ChapterHtmlSlimParser::flushPartWordBuffer() {
   } else if (capitalizePending) {
     advanceCapitalizePending(partWordBuffer, capitalizePending);
   }
+  verticalText::normalizePresentationForms(partWordBuffer);
   const size_t wordBytes = static_cast<size_t>(partWordBufferIndex);
   if (insideTableCell && !tableRowStacked && tableRowTextBytes + wordBytes > MAX_GRID_TABLE_ROW_BYTES) {
     fallbackTableRowToStacked();
@@ -1022,13 +1053,13 @@ void ChapterHtmlSlimParser::startNewTextBlock(const BlockStyle& blockStyle, cons
   if (stopRequested) return;
   dropCap.firstLetterPending = false;
   inlineSize = InlineSizeState{};
-  currentTextBlock =
-      makeUniqueNoThrow<ParsedText>(blockHyphenationEnabled(), focusReadingEnabled, blockStyle, paragraphIndentSpaces);
+  currentTextBlock = makeUniqueNoThrow<ParsedText>(blockHyphenationEnabled(), focusReadingEnabled, blockStyle,
+                                                   paragraphIndentSpaces, verticalText);
   if (!currentTextBlock) {
     // Evict rebuildable caches and retry once before failing the build.
     freeink::MemoryManager::instance().ensureFree(4 * 1024);
     currentTextBlock = makeUniqueNoThrow<ParsedText>(blockHyphenationEnabled(), focusReadingEnabled, blockStyle,
-                                                     paragraphIndentSpaces);
+                                                     paragraphIndentSpaces, verticalText);
   }
   if (!currentTextBlock) {
     LOG_ERR("EHP", "OOM: ParsedText");
@@ -1103,7 +1134,7 @@ void ChapterHtmlSlimParser::emitHorizontalRule(const BlockStyle& blockStyle) {
   currentPageNextY = static_cast<int16_t>(currentPageNextY + ruleThickness + bottomSpacing);
 
   if (!pendingAnchorId.empty()) {
-    anchorData.push_back({std::move(pendingAnchorId), static_cast<uint16_t>(completedPageCount)});
+    recordPendingAnchor();
     pendingAnchorId.clear();
   }
 }
@@ -1819,8 +1850,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
       tableCellBlockStyle.isRtl = cssStyle.direction == CssTextDirection::Rtl;
     }
 
-    self->currentTextBlock = makeUniqueNoThrow<ParsedText>(self->hyphenationEnabled, self->focusReadingEnabled,
-                                                           tableCellBlockStyle, self->paragraphIndentSpaces);
+    self->currentTextBlock =
+        makeUniqueNoThrow<ParsedText>(self->hyphenationEnabled, self->focusReadingEnabled, tableCellBlockStyle,
+                                      self->paragraphIndentSpaces, self->verticalText);
     if (!self->currentTextBlock) {
       LOG_ERR("EHP", "OOM: table cell");
       self->skipUntilDepth = self->depth;
@@ -1962,8 +1994,10 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 // If the image is inside a block with horizontal margins/padding (e.g.
                 // <div style="margin: 1em 40%">), percentage widths like width:100%
                 // should resolve against the container width, not the full viewport.
-                int containerWidth = self->viewportWidth;
-                if (self->currentTextBlock) {
+                // Images stand upright on vertical pages: the page's width and height, not the line's.
+                const int imageMaxHeight = self->verticalText ? self->viewportWidth : self->viewportHeight;
+                int containerWidth = self->verticalText ? self->viewportHeight : self->viewportWidth;
+                if (self->currentTextBlock && !self->verticalText) {
                   const int inset = self->currentTextBlock->getBlockStyle().totalHorizontalInset();
                   if (inset > 0 && inset < self->viewportWidth) {
                     containerWidth = self->viewportWidth - inset;
@@ -1973,17 +2007,16 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 if (hasCssHeight && hasCssWidth && dims.width > 0 && dims.height > 0) {
                   // Both CSS height and width set: resolve both, then clamp to viewport preserving requested ratio
                   displayHeight = static_cast<int>(
-                      imgStyle.imageHeight.toPixels(emSize, static_cast<float>(self->viewportHeight)) + 0.5f);
+                      imgStyle.imageHeight.toPixels(emSize, static_cast<float>(imageMaxHeight)) + 0.5f);
                   displayWidth =
                       static_cast<int>(imgStyle.imageWidth.toPixels(emSize, static_cast<float>(containerWidth)) + 0.5f);
                   if (displayHeight < 1) displayHeight = 1;
                   if (displayWidth < 1) displayWidth = 1;
-                  if (displayWidth > containerWidth || displayHeight > self->viewportHeight) {
+                  if (displayWidth > containerWidth || displayHeight > imageMaxHeight) {
                     float scaleX =
                         (displayWidth > containerWidth) ? static_cast<float>(containerWidth) / displayWidth : 1.0f;
-                    float scaleY = (displayHeight > self->viewportHeight)
-                                       ? static_cast<float>(self->viewportHeight) / displayHeight
-                                       : 1.0f;
+                    float scaleY =
+                        (displayHeight > imageMaxHeight) ? static_cast<float>(imageMaxHeight) / displayHeight : 1.0f;
                     float scale = (scaleX < scaleY) ? scaleX : scaleY;
                     displayWidth = static_cast<int>(displayWidth * scale + 0.5f);
                     displayHeight = static_cast<int>(displayHeight * scale + 0.5f);
@@ -1994,12 +2027,12 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 } else if (hasCssHeight && !hasCssWidth && dims.width > 0 && dims.height > 0) {
                   // Use CSS height (resolve % against viewport height) and derive width from aspect ratio
                   displayHeight = static_cast<int>(
-                      imgStyle.imageHeight.toPixels(emSize, static_cast<float>(self->viewportHeight)) + 0.5f);
+                      imgStyle.imageHeight.toPixels(emSize, static_cast<float>(imageMaxHeight)) + 0.5f);
                   if (displayHeight < 1) displayHeight = 1;
                   displayWidth =
                       static_cast<int>(displayHeight * (static_cast<float>(dims.width) / dims.height) + 0.5f);
-                  if (displayHeight > self->viewportHeight) {
-                    displayHeight = self->viewportHeight;
+                  if (displayHeight > imageMaxHeight) {
+                    displayHeight = imageMaxHeight;
                     // Rescale width to preserve aspect ratio when height is clamped
                     displayWidth =
                         static_cast<int>(displayHeight * (static_cast<float>(dims.width) / dims.height) + 0.5f);
@@ -2022,8 +2055,8 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   if (displayWidth < 1) displayWidth = 1;
                   displayHeight =
                       static_cast<int>(displayWidth * (static_cast<float>(dims.height) / dims.width) + 0.5f);
-                  if (displayHeight > self->viewportHeight) {
-                    displayHeight = self->viewportHeight;
+                  if (displayHeight > imageMaxHeight) {
+                    displayHeight = imageMaxHeight;
                     // Rescale width to preserve aspect ratio when height is clamped
                     displayWidth =
                         static_cast<int>(displayHeight * (static_cast<float>(dims.width) / dims.height) + 0.5f);
@@ -2034,7 +2067,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 } else {
                   // Scale to fit container while maintaining aspect ratio
                   int maxWidth = containerWidth;
-                  int maxHeight = self->viewportHeight;
+                  int maxHeight = imageMaxHeight;
                   float scaleX = (dims.width > maxWidth) ? (float)maxWidth / dims.width : 1.0f;
                   float scaleY = (dims.height > maxHeight) ? (float)maxHeight / dims.height : 1.0f;
                   float scale = (scaleX < scaleY) ? scaleX : scaleY;
@@ -2044,6 +2077,10 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   displayHeight = (int)(dims.height * scale);
                   LOG_DBG("EHP", "Display size: %dx%d (scale %.2f)", displayWidth, displayHeight, scale);
                 }
+
+                // Space the image takes along the line and across lines.
+                const int inlineSize = self->verticalText ? displayHeight : displayWidth;
+                const int blockSize = self->verticalText ? displayWidth : displayHeight;
 
                 // Flush any pending text block so it appears before the image
                 if (self->partWordBufferIndex > 0) {
@@ -2073,14 +2110,13 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                     std::max<int>(imageMarginTop, self->lastLineGlyphBottom() - self->currentPageNextY);
                 // Create page for image - only break if image won't fit remaining space
                 if (self->currentPage && !self->currentPage->elements.empty() &&
-                    (self->currentPageNextY + clearMarginTop + displayHeight + imageMarginBottom >
-                     self->viewportHeight)) {
+                    (self->currentPageNextY + clearMarginTop + blockSize + imageMarginBottom > self->viewportHeight)) {
                   // A heading introducing the image moves with it when both fit on one page.
                   size_t carry = self->keepWithNextCarry();
                   if (carry > 0) {
                     const auto& elements = self->currentPage->elements;
                     const int carriedHeight = self->currentPageNextY - elements[elements.size() - carry]->yPos;
-                    if (carriedHeight + clearMarginTop + displayHeight > self->viewportHeight) carry = 0;
+                    if (carriedHeight + clearMarginTop + blockSize > self->viewportHeight) carry = 0;
                   }
                   self->breakPageCarryingLines(carry, 0, self->visibleTextOffset);
                   if (self->stopRequested) return;
@@ -2105,8 +2141,8 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 // The image starts below the previous line's glyphs; its top margin can cover them.
                 imageMarginTop = static_cast<int16_t>(
                     std::max<int>(imageMarginTop, self->lastLineGlyphBottom() - self->currentPageNextY));
-                if (self->currentPageNextY + imageMarginTop + displayHeight > self->viewportHeight) {
-                  const int room = self->viewportHeight - displayHeight - self->currentPageNextY;
+                if (self->currentPageNextY + imageMarginTop + blockSize > self->viewportHeight) {
+                  const int room = self->viewportHeight - blockSize - self->currentPageNextY;
                   imageMarginTop = static_cast<int16_t>(room > 0 ? room : 0);
                 }
                 self->currentPageNextY += imageMarginTop;
@@ -2119,7 +2155,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                   self->depth += 1;
                   return;
                 }
-                int xPos = (self->viewportWidth - displayWidth) / 2;
+                int xPos = (self->viewportWidth - inlineSize) / 2;
                 auto pageImage = makeUniqueNoThrow<PageImage>(std::move(imageBlock), xPos, self->currentPageNextY);
                 if (!pageImage) {
                   LOG_ERR("EHP", "Failed to create PageImage");
@@ -2129,9 +2165,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
                 }
                 self->currentPage->elements.push_back(std::move(pageImage));
                 self->setCurrentPageVisibleOffset(self->visibleTextOffset);
-                self->noteContent(self->currentPageNextY, self->currentPageNextY + displayHeight);
+                self->noteContent(self->currentPageNextY, self->currentPageNextY + blockSize);
                 self->keepWithNextLines = 0;
-                self->currentPageNextY += displayHeight + imageMarginBottom;
+                self->currentPageNextY += blockSize + imageMarginBottom;
 
                 // The image consumed the empty block's accumulated vertical spacing.
                 // Reset the block so the Vertical merge in startNewTextBlock doesn't
@@ -2467,7 +2503,7 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
       self->inlineSize.open = true;
     }
     // A floated or oversized span opening a paragraph is a hand-made drop cap.
-    if (self->tableDepth == 0 && self->dropCap.length == 0 && self->dropCap.spanDepth < 0 &&
+    if (!self->verticalText && self->tableDepth == 0 && self->dropCap.length == 0 && self->dropCap.spanDepth < 0 &&
         self->partWordBufferIndex == 0 && self->currentTextBlock && self->currentTextBlock->isEmpty()) {
       const uint8_t lines = dropCapLines(cssStyle);
       if (lines > 0) {
@@ -2577,7 +2613,7 @@ void XMLCALL ChapterHtmlSlimParser::characterData(void* userData, const XML_Char
     const BlockStyle flowStyle =
         self->blockStyleStack.empty() ? BlockStyle() : self->blockStyleStack.back().withoutBottom();
     self->currentTextBlock = makeUniqueNoThrow<ParsedText>(self->hyphenationEnabled, self->focusReadingEnabled,
-                                                           flowStyle, self->paragraphIndentSpaces);
+                                                           flowStyle, self->paragraphIndentSpaces, self->verticalText);
     if (!self->currentTextBlock) {
       LOG_ERR("EHP", "OOM: text block for character data");
       return;
@@ -2737,6 +2773,20 @@ void XMLCALL ChapterHtmlSlimParser::characterData(void* userData, const XML_Char
       continue;
     }
 
+    // Skip ideographic variation selectors (U+E0100-E01EF), which pick a rare form of the kanji before them.
+    if (i + 3 < len && s[i] == '\xF3' && s[i + 1] == '\xA0' && static_cast<uint8_t>(s[i + 2]) >= 0x84 &&
+        static_cast<uint8_t>(s[i + 2]) <= 0x87) {
+      i += 3;
+      continue;
+    }
+
+    // Skip variation selectors (U+FE00-FE0F), such as the one after an emoji heart: fonts have no glyph for them.
+    if (i + 2 < len && static_cast<uint8_t>(s[i]) == 0xEF && static_cast<uint8_t>(s[i + 1]) == 0xB8 &&
+        static_cast<uint8_t>(s[i + 2]) < 0x90) {
+      i += 2;
+      continue;
+    }
+
     // Skip Zero Width No-Break Space / BOM (U+FEFF) = 0xEF 0xBB 0xBF
     const XML_Char FEFF_BYTE_1 = static_cast<XML_Char>(0xEF);
     const XML_Char FEFF_BYTE_2 = static_cast<XML_Char>(0xBB);
@@ -2840,6 +2890,7 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
       const int currentWordCount = static_cast<int>(self->currentTextBlock->size());
       const int baseWordCount = currentWordCount - self->rubyStartWordIndex;
       std::string cleanRuby = trimAndNormalize(self->rubyTextBuffer);
+      verticalText::normalizePresentationForms(cleanRuby.data());
       if (!cleanRuby.empty()) {
         if (baseWordCount > 0) {
           self->currentTextBlock->setRubyGroupAt(self->rubyStartWordIndex, baseWordCount, cleanRuby);
@@ -2986,7 +3037,7 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
     const BlockStyle flowStyle =
         self->blockStyleStack.empty() ? BlockStyle() : self->blockStyleStack.back().withoutBottom();
     self->currentTextBlock = makeUniqueNoThrow<ParsedText>(self->hyphenationEnabled, self->focusReadingEnabled,
-                                                           flowStyle, self->paragraphIndentSpaces);
+                                                           flowStyle, self->paragraphIndentSpaces, self->verticalText);
     if (!self->currentTextBlock) {
       LOG_ERR("EHP", "OOM: text block after table");
     }
@@ -3264,7 +3315,7 @@ bool ChapterHtmlSlimParser::finishParse() {
       return false;
     }
     if (!pendingAnchorId.empty()) {
-      anchorData.push_back({std::move(pendingAnchorId), static_cast<uint16_t>(completedPageCount)});
+      recordPendingAnchor();
       pendingAnchorId.clear();
     }
     setCurrentPageVisibleOffset(visibleTextOffset);
@@ -3272,6 +3323,10 @@ bool ChapterHtmlSlimParser::finishParse() {
     completedPageCount++;
     currentPage.reset();
     currentTextBlock.reset();
+  }
+  // Nothing followed the chapter's last anchors.
+  for (size_t i = anchorData.size(); i-- > 0 && completedPageCount > 0 && anchorData[i].second >= completedPageCount;) {
+    anchorData[i].second = static_cast<uint16_t>(completedPageCount - 1);
   }
 
   return !stopRequested;
@@ -3393,7 +3448,8 @@ void ChapterHtmlSlimParser::breakPageCarryingLines(const size_t carry, const siz
     carriedTop = carried[0]->yPos;
     auto& links = currentPage->links;
     for (auto it = links.begin(); it != links.end();) {
-      if (it->y + it->height > carriedTop) {
+      // Ruby columns reach into the previous column's space, so a link there can end past carriedTop.
+      if (it->y + (verticalText ? it->height / 2 : it->height) > carriedTop) {
         if (carriedLinks.empty()) carriedLinks.reserve(links.size());
         carriedLinks.push_back(*it);
         it = links.erase(it);
@@ -3440,6 +3496,30 @@ void ChapterHtmlSlimParser::breakPageCarryingLines(const size_t carry, const siz
   paragraphLinesOnPage = static_cast<uint8_t>(paragraphLines);
 }
 
+// How far this column's ruby can move into the gap after the previous column, so columns with
+// and without ruby keep the same spacing. Always 0 in horizontal text.
+int ChapterHtmlSlimParser::rubyOverlap(const TextBlock& line) const {
+  if (!verticalText || !currentPage || currentPage->elements.empty()) return 0;
+  const PageElement& last = *currentPage->elements.back();
+  if (last.getTag() != TAG_PageLine) return 0;
+  const int rubyShift = line.getRubyShift(renderer.getFontAscenderSize(line.blockFontId(fontId)));
+  if (rubyShift == 0) return 0;
+
+  const TextBlock& previous = *static_cast<const PageLine&>(last).getBlock();
+  const int previousFont = previous.blockFontId(fontId);
+  const int previousEm = renderer.getLineHeight(previousFont, 1.0f);
+  const int previousAscender = renderer.getFontAscenderSize(previousFont);
+  const int previousEnd = last.yPos + previous.getRubyShift(previousAscender) + previousAscender +
+                          previous.extraAscent(renderer, fontId) + previousEm - verticalText::ascentShare(previousEm);
+
+  const int lineFont = line.blockFontId(fontId);
+  const int em = renderer.getLineHeight(lineFont, 1.0f);
+  const int start = currentPageNextY + rubyShift + renderer.getFontAscenderSize(lineFont) +
+                    line.extraAscent(renderer, fontId) - verticalText::ascentShare(em);
+  const int rubyWidth = em / 2 + em / 10 + 2;  // with clear space before the previous column
+  return std::clamp(start - previousEnd - rubyWidth, 0, rubyShift);
+}
+
 void ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const uint32_t visibleOffset) {
   if (stopRequested) return;
   const int lineFontId = line->blockFontId(fontId);
@@ -3457,12 +3537,13 @@ void ChapterHtmlSlimParser::addLineToPage(std::unique_ptr<TextBlock> line, const
     currentPageVisibleOffsetSet = false;
   }
 
-  if (currentPageNextY + contentHeight > viewportHeight) {
+  if (currentPageNextY - rubyOverlap(*line) + contentHeight > viewportHeight) {
     size_t paragraphLines = 0;
     const size_t carry = linesToCarry(paragraphLines);
     breakPageCarryingLines(carry, paragraphLines, visibleOffset);
     if (stopRequested) return;
   }
+  currentPageNextY = static_cast<int16_t>(currentPageNextY - rubyOverlap(*line));
   setCurrentPageVisibleOffset(visibleOffset);
 
   // Track cumulative words to assign footnotes to the page containing their anchor

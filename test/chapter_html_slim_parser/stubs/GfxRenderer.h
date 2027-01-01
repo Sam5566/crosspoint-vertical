@@ -88,12 +88,22 @@ class GfxRenderer {
                 BidiUtils::BidiBaseDir baseDir = BidiUtils::BidiBaseDir::AUTO, int8_t tracking = 0) const {
     drawText(font, x, y, text.display ? text.display : text.text, black, style, baseDir, tracking);
   }
+  void drawUprightNumber(int, int x, int, const char* digits, int, EpdFontFamily::Style style) const {
+    textDraws.push_back({x, digits, style, BidiUtils::BidiBaseDir::AUTO});
+  }
   int getTextWidth(int font, const char* text, EpdFontFamily::Style style,
                    BidiUtils::BidiBaseDir = BidiUtils::BidiBaseDir::AUTO) const {
     return getTextAdvanceX(font, text, style);
   }
+  // Vertical pages draw inside this scope; the fixture only counts it.
+  mutable int verticalScopes = 0;
+  struct VerticalTextScope {
+    VerticalTextScope(const GfxRenderer& renderer, bool) { ++renderer.verticalScopes; }
+  };
   int getScreenWidth() const { return 480; }
   int getScreenHeight() const { return 800; }
+  int getDrawWidth() const { return getScreenWidth(); }
+  bool isVerticalText() const { return false; }
   std::map<int, int> fontLineHeights;
   std::map<int, float> fontSizePixels;
   std::map<int, int> fontAscenders;

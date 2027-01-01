@@ -17,9 +17,11 @@ struct PageLink {
   // Zero the whole buffer: Page::serialize writes all of href, not just the string.
   PageLink() : href{} {}
 
-  bool contains(const int pageX, const int pageY, const int slop, const int minWidth) const {
-    const int horizontalSlop = std::max(slop, (minWidth - width) / 2);
-    return pageX >= x - horizontalSlop && pageX < x + width + horizontalSlop && pageY >= y - slop &&
-           pageY < y + height + slop;
+  // minSize applies along the line: to the height on a vertical page.
+  bool contains(const int pageX, const int pageY, const int slop, const int minSize,
+                const bool vertical = false) const {
+    const int slopX = vertical ? slop : std::max(slop, (minSize - width) / 2);
+    const int slopY = vertical ? std::max(slop, (minSize - height) / 2) : slop;
+    return pageX >= x - slopX && pageX < x + width + slopX && pageY >= y - slopY && pageY < y + height + slopY;
   }
 };

@@ -38,6 +38,10 @@ class EpubReaderActivity final : public ReaderActivity {
   int cachedChapterTotalPageCount = 0;
   std::optional<uint32_t> cachedVisibleTextOffset;
   std::optional<uint32_t> currentPageVisibleOffset;
+  // Where the reader was before the layout changed. Kept while that spot is on the page shown, so that
+  // repeated changes do not move the place back to the start of a page each time.
+  std::optional<uint32_t> keptOffset;
+  int keptSpineIndex = -1;
   std::optional<uint32_t> pendingOffsetJump;
   unsigned long lastPageTurnTime = 0UL;
   unsigned long pageTurnDuration = 0UL;
@@ -184,6 +188,7 @@ class EpubReaderActivity final : public ReaderActivity {
   void clearDeferredReposition();
   bool pageTurnLocked(bool isForward);  // Caller holds RenderLock.
   void rememberCurrentContentOffset();
+  std::optional<uint32_t> currentPlace();
   bool saveProgress(int spineIndex, int currentPage, int pageCount);
   void jumpToPercent(int percent);
   void onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction action);
@@ -243,7 +248,7 @@ class EpubReaderActivity final : public ReaderActivity {
   void applyOrientation(uint8_t orientation);
   void applyInitialOrientation() override;
   // The orientation the current layout was built for. The control center's
-  // orientation tile can move SETTINGS.orientation while this reader sits on
+  // orientation tile can move the reading orientation while this reader sits on
   // the activity stack, and Pop restores it without onEnter(), so the drift has
   // to be noticed here rather than assumed away.
   uint8_t appliedOrientation = 0;

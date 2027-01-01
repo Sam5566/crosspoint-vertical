@@ -1,6 +1,7 @@
 #include "Txt.h"
 
 #include <Epub/BookMetadataCache.h>
+#include <Epub/TextLanguage.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
 #include <JpegToBmpConverter.h>
@@ -10,9 +11,29 @@
 #include <Serialization.h>
 #include <Utf8.h>
 
+#include <algorithm>
 #include <cstring>
 
 #include "TxtToHtml.h"
+
+namespace {
+// Text files carry no language, so a few KB from the middle decide it; alphabetic text stays "en".
+const char* languageOf(const std::string& filepath) {
+  constexpr size_t SAMPLE = 4096;
+  HalFile file;
+  auto sample = makeUniqueNoThrow<uint8_t[]>(SAMPLE);
+  if (!sample || !Storage.openFileForRead("TXT", filepath, file)) return "en";
+  if (file.size() > SAMPLE * 2) file.seek(file.size() / 2);
+  const int size = file.read(sample.get(), SAMPLE);
+  if (size <= 0) return "en";
+  std::replace_if(sample.get(), sample.get() + size, [](const uint8_t c) { return c == '<' || c == '&'; }, ' ');
+  TextLanguage text;
+  text.startText();
+  text.feed(sample.get(), static_cast<size_t>(size));
+  const char* tag = text.tag();
+  return tag ? tag : "en";
+}
+}  // namespace
 
 bool Txt::isTxtOrMd(std::string_view path) {
   return FsHelpers::hasTxtExtension(path) || FsHelpers::hasMarkdownExtension(path);
@@ -211,7 +232,7 @@ bool Txt::buildTxtCache(const std::string& filepath, const std::string& cachePat
 
   BookMetadataCache::BookMetadata bookMetadata;
   bookMetadata.title = utf8ComposeNfc(title);
-  bookMetadata.language = "en";
+  bookMetadata.language = languageOf(filepath);
 
   std::string companionCover = findCompanionCoverImage(filepath);
   if (!companionCover.empty()) {

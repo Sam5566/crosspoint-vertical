@@ -7,7 +7,7 @@ All POD fields are written in the ESP32 little-endian representation used by
 
 ## `book.bin`
 
-### Version 10
+### Version 12
 
 `book.bin` stores EPUB metadata plus lookup tables for spine and TOC entries.
 The current firmware writes this version from `BookMetadataCache`.
@@ -19,7 +19,7 @@ import std.mem;
 import std.string;
 import std.core;
 
-#define EXPECTED_VERSION 10
+#define EXPECTED_VERSION 12
 #define MAX_STRING_LENGTH 65535
 
 struct String {
@@ -40,6 +40,7 @@ struct Metadata {
     String language [[comment("Book language code")]];
     String coverItemHref [[comment("Path to cover image")]];
     String textReferenceHref [[comment("Path to guided first text reference")]];
+    u8 verticalText [[comment("1 when the book asks for vertical text")]];
 };
 
 struct SpineEntry {
@@ -90,6 +91,13 @@ if (parsedSize != fileSize) {
 ```
 
 ## `section.bin`
+
+### Version 81
+
+The header gains a `verticalText` bool after `publisherFonts`. Each page starts with
+`u16 verticalExtent` (width of the text area on a vertical-text page, 0 on a horizontal one)
+and `bool centeredPunctuation`. Elements of a vertical page keep line coordinates: `x` runs
+down the column and `y` from the right edge leftward. Links are stored in page coordinates.
 
 ### Version 79
 
@@ -453,7 +461,7 @@ import std.mem;
 import std.string;
 import std.core;
 
-#define EXPECTED_VERSION 74
+#define EXPECTED_VERSION 81
 #define MAX_STRING_LENGTH 65535
 #define FOOTNOTE_NUMBER_LEN 32
 #define FOOTNOTE_HREF_LEN 256
@@ -627,6 +635,8 @@ struct FootnoteEntry {
 };
 
 struct Page {
+    u16 verticalExtent;
+    bool centeredPunctuation;
     u16 elementCount;
     PageElement elements[elementCount] [[inline]];
 
@@ -668,6 +678,8 @@ struct SectionBin {
     bool focusReadingEnabled;
     s8 characterSpacing;
     u8 wordSpacingPercent;
+    u8 publisherFonts;
+    bool verticalText;
 
     u16 pageCount;
     u32 pageLutOffset;

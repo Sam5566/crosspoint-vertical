@@ -3,6 +3,7 @@
 
 #include <cassert>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -23,6 +24,10 @@ class Activity {
 
   ActivityResultHandler resultHandler;
   ActivityResult result;
+
+ private:
+  // Direction of the landscape page under a screen that prefersPortrait(), given back when it closes.
+  std::optional<GfxRenderer::Orientation> coveredOrientation;
 
  public:
   explicit Activity(std::string name, GfxRenderer& renderer, MappedInputManager& mappedInput)
@@ -54,6 +59,8 @@ class Activity {
   virtual bool handleForcedRefresh() { return false; }
   virtual bool isHomeActivity() const { return false; }
   virtual bool handleHomeGesture() { return false; }
+  // Menus open upright over a landscape page; screens drawn on the page itself keep its direction.
+  virtual bool prefersPortrait() const { return false; }
   virtual ScreenshotInfo getScreenshotInfo() const { return {}; }
 
   // Start a new activity without destroying the current one

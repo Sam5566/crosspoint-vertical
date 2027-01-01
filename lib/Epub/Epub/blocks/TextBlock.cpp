@@ -7,6 +7,8 @@
 #include <Memory.h>
 #include <MemoryManager.h>
 #include <Serialization.h>
+#include <Utf8.h>
+#include <VerticalText.h>
 
 #include <cstring>
 #include <string_view>
@@ -260,7 +262,7 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
   // spans the full width: a negative text-indent puts ink left of x, and in
   // portrait the strip bands run along logical X.
   const int topOverhang = rubyShift + ascender + combiningMark::MIN_GAP_PX;
-  if (!renderer.glyphIntersectsStrip(0, y - topOverhang, renderer.getScreenWidth(), y + rubyShift + 2 * ascender)) {
+  if (!renderer.glyphIntersectsStrip(0, y - topOverhang, renderer.getDrawWidth(), y + rubyShift + 2 * ascender)) {
     return;
   }
 
@@ -422,6 +424,10 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
       const int suffixX = drawX + (rtl ? 0 : focusSplitXArr[i]);
       renderer.drawText(wordFont, prefixX, wordY, boldBuf, true, boldStyle, baseDir, tracking);
       renderer.drawText(wordFont, suffixX, wordY, word + boldLen, true, currentStyle, baseDir, tracking);
+    } else if (renderer.isVerticalText() && isUprightNumber(i, currentStyle)) {
+      const int natural = renderer.getTextAdvanceX(wordFont, word, currentStyle, tracking);
+      renderer.drawUprightNumber(wordFont, drawX, wordY, word, wordTextLen(i) == 1 ? natural * 2 : natural,
+                                 currentStyle);
     } else {
       renderer.drawText(wordFont, drawX, wordY, laidOut, true, currentStyle, baseDir, tracking);
     }
@@ -432,7 +438,12 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
       if (scanning) {
         renderer.drawText(fontId, 0, 0, rubyTexts[i].c_str(), true, EpdFontFamily::SUP);
       } else {
-        const int rubyY = wordY - ascender;
+        int rubyY = wordY - ascender;
+        if (renderer.isVerticalText()) {
+          const int em = renderer.getLineHeight(wordFont, 1.0f);
+          rubyY = wordY + wordAscender - renderer.getFontAscenderSize(fontId) -
+                  verticalText::rubyRise(em, renderer.getLineHeight(fontId, 1.0f) / 2);
+        }
         const RubyDrawInfo& ruby = rubies[i];
         if (ruby.spread == 0) {
           renderer.drawText(fontId, ruby.x, rubyY, rubyTexts[i].c_str(), true, EpdFontFamily::SUP, ruby.baseDir,
@@ -464,6 +475,7 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
       int lineStartX = drawX;
       int lineWidth = renderer.getTextAdvanceX(wordFont, laidOut, currentStyle, tracking, baseDir,
                                                GfxRenderer::TextMeasureMode::Rendered);
+      if (renderer.isVerticalText() && wordTextLen(i) == 1 && isUprightNumber(i, currentStyle)) lineWidth *= 2;
 
       // Do not decorate the synthetic em-space used for paragraph indentation.
       const auto startsWithEmSpace = [](const char* s) {
@@ -501,6 +513,11 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
             height = (height * 3 + 3) / 4;
           }
           offset = -std::max(1, height / 2);
+          const auto* first = reinterpret_cast<const unsigned char*>(word);
+          if (renderer.isVerticalText() &&
+              verticalText::placementFor(utf8NextCodepoint(&first), false) != verticalText::Placement::Sideways) {
+            offset = -verticalText::axisAboveBaseline(renderer.getLineHeight(wordFont, 1.0f));
+          }
         }
         const int lineY = wordY + wordAscender + offset;
         if (line.active() && line.yPos != lineY) {
@@ -517,6 +534,22 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
     }
   }
   flushDecorations();
+}
+
+bool TextBlock::isUprightNumber(const uint16_t i, const EpdFontFamily::Style style) const {
+  const std::string_view number(wordText(i), wordTextLen(i));
+  if (number.empty() || number.size() > 2 || (style & (EpdFontFamily::SUP | EpdFontFamily::SUB)) != 0) return false;
+  uint32_t previous = 0;
+  if (i > 0) {
+    const auto* p = reinterpret_cast<const unsigned char*>(wordText(i - 1));
+    while (const uint32_t cp = utf8NextCodepoint(&p)) previous = cp;
+  }
+  uint32_t next = 0;
+  if (i + 1 < numWords) {
+    const auto* p = reinterpret_cast<const unsigned char*>(wordText(i + 1));
+    next = utf8NextCodepoint(&p);
+  }
+  return verticalText::isUprightNumber(number, previous, next);
 }
 
 bool TextBlock::serialize(HalFile& file) const {

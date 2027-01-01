@@ -126,11 +126,21 @@ size_t computeTtfPrefixBytes(HalFile& file, const size_t fileLen, const size_t m
 }
 #endif  // CROSSPOINT_VECTOR_FONTS
 
+// The family in use is gone or broken: forget an automatic choice, or else the reader's own.
+void dropReaderFamily() {
+  if (SETTINGS.bookFontFamily[0] != '\0') {
+    SETTINGS.bookFontFamily[0] = '\0';
+  } else {
+    SETTINGS.clearSdFontFamily();
+  }
+}
+
 // Point the reader font size at a size the given family actually ships, and
 // persist the change so the settings UI and the loaded font never disagree.
 // Guarded by the value-change check: a no-op snap must not write SPIFFS.
 void snapFontPointSizeTo(const uint8_t availablePointSize) {
   if (availablePointSize == 0 || availablePointSize == SETTINGS.fontPointSize) return;
+  if (SETTINGS.bookFontFamily[0] != '\0') return;  // the size belongs to the chosen family
   LOG_DBG("SDFS", "Font size %u unavailable, snapping to %u", SETTINGS.fontPointSize, availablePointSize);
   SETTINGS.fontPointSize = availablePointSize;
   SETTINGS.saveToFile();
@@ -264,7 +274,7 @@ void SdCardFontSystem::handleMissingFamily() const {
   }
 #endif
   LOG_DBG("SDFS", "SD font family not found on card: %s (clearing)", SETTINGS.sdFontFamilyName);
-  SETTINGS.clearSdFontFamily();
+  dropReaderFamily();
 }
 
 void SdCardFontSystem::ensureLoaded(GfxRenderer& renderer, [[maybe_unused]] const bool retryUnavailable) {
@@ -310,8 +320,41 @@ void SdCardFontSystem::ensureLoaded(GfxRenderer& renderer, [[maybe_unused]] cons
 #endif
 }
 
+void SdCardFontSystem::chooseBookFont(GfxRenderer& renderer, const BookScript script) {
+  const bool japanese = script == BookScript::Japanese;
+  const bool needed = japanese || script == BookScript::TraditionalChinese || script == BookScript::SimplifiedChinese;
+  const auto covers = [&] {
+    const auto font = renderer.getFontMap().find(SETTINGS.getReaderFontId());
+    if (font == renderer.getFontMap().end()) return false;
+    // A common character of each kind of book; 們 and 们 tell the two Chinese scripts apart.
+    const uint32_t probe = japanese ? 0x3042 : script == BookScript::TraditionalChinese ? 0x5011 : 0x4EEC;
+    return font->second.hasCodepoint(0x4E00) && font->second.hasCodepoint(probe);
+  };
+  if (needed && covers()) return;
+
+  auto& chosen = SETTINGS.bookFontFamily;
+  if (chosen[0] != '\0') {
+    chosen[0] = '\0';
+    ensureLoaded(renderer, /*retryUnavailable=*/false);
+  }
+  if (!needed || covers()) return;
+
+  const auto& families = registry_.getFamilies();
+  for (size_t i = 0; i < families.size(); ++i) {
+    if (families[i].name == SETTINGS.sdFontFamilyName || families[i].name.size() >= sizeof(chosen)) continue;
+    snprintf(chosen, sizeof(chosen), "%s", families[i].name.c_str());
+    ensureLoaded(renderer, /*retryUnavailable=*/false);
+    if (chosen[0] != '\0' && covers()) {
+      LOG_INF("SDFS", "Using %s for this book: the chosen font lacks its characters", chosen);
+      return;
+    }
+  }
+  chosen[0] = '\0';
+  ensureLoaded(renderer, /*retryUnavailable=*/false);
+}
+
 void SdCardFontSystem::ensureReaderFontLoaded(GfxRenderer& renderer, const bool registryWasDirty) {
-  const char* wantedFamily = SETTINGS.sdFontFamilyName;
+  const char* wantedFamily = SETTINGS.readerFontFamily();
 #if CROSSPOINT_VECTOR_FONTS
   // Vector (.ttf/.otf) family selected: route through the FreeInkFont path and
   // drop any pre-rasterized (.cpfont) font that was loaded.
@@ -379,7 +422,7 @@ void SdCardFontSystem::ensureReaderFontLoaded(GfxRenderer& renderer, const bool 
       LOG_DBG("SDFS", "Loaded SD font family: %s", wantedFamily);
     } else {
       LOG_ERR("SDFS", "Failed to load SD font family: %s (clearing)", wantedFamily);
-      SETTINGS.clearSdFontFamily();
+      dropReaderFamily();
     }
   } else {
     handleMissingFamily();
@@ -1003,7 +1046,7 @@ void SdCardFontSystem::loadTtfFamily(const SdCardFontFamilyInfo& family, GfxRend
 
   if (family.files.empty()) {
     LOG_ERR("SDFS", "Vector family %s has no file", family.name.c_str());
-    SETTINGS.clearSdFontFamily();
+    dropReaderFamily();
     return;
   }
 

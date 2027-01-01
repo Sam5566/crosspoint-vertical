@@ -321,6 +321,20 @@ TEST(ClippingHighlight, LegacySignatureIncludesPublisherFontMode) {
   EXPECT_NE(accents, all);
 }
 
+TEST(ClippingHighlight, SignatureSeparatesWritingDirections) {
+  ReaderRenderSpec spec;
+  const auto horizontal = readerRenderSpecSignature(spec);
+  spec.verticalText = true;
+  EXPECT_NE(readerRenderSpecSignature(spec), horizontal);
+}
+
+TEST(SelectionGeometry, VerticalDragPicksTheNearestColumnFirst) {
+  const Rect rightColumn{200, 100, 30, 30};
+  const Rect leftColumn{150, 300, 30, 30};
+  EXPECT_TRUE(selectionGeometry::nearerWordInColumns(leftColumn, rightColumn, 165, 110));
+  EXPECT_FALSE(selectionGeometry::nearerWordInColumns(leftColumn, rightColumn, 214, 310));
+}
+
 TEST(SelectionGeometry, KeepsCursorClearOfHintsOnEitherAxis) {
   EXPECT_EQ(selectionGeometry::keepVisible(0, 20, 40, 700), 40);
   EXPECT_EQ(selectionGeometry::keepVisible(735, 20, 40, 700), -15);

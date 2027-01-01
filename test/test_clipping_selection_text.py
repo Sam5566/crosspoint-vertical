@@ -94,6 +94,7 @@ struct Block {
   }
   uint16_t wordTextLen(uint16_t i) const { return std::char_traits<char>::length(wordText(i)); }
   LaidOutText laidOutWord(uint16_t i) const { return {wordText(i), nullptr}; }
+  bool isUprightNumber(uint16_t, EpdFontFamily::Style) const { return false; }
   EpdFontFamily::Style wordStyle(uint16_t i) const { return styles.empty() ? EpdFontFamily::REGULAR : styles[i]; }
   int wordXpos(uint16_t i) const { return positions.empty() ? 0 : positions[i]; }
   Range wordSourceRange(uint16_t i) const {
@@ -109,8 +110,15 @@ struct PageLine {
   int getTag() const { return tag; }
   const Block* getBlock() const { return &block; }
 };
+struct PageRect { int x, y, width, height; };
 struct Page {
   std::vector<std::unique_ptr<PageLine>> elements;
+  int verticalExtent = 0;
+  bool isVertical() const { return verticalExtent != 0; }
+  PageRect toPageRect(int x, int y, int width, int height) const {
+    if (!isVertical()) return {x, y, width, height};
+    return {verticalExtent - (y + height), x, height, width};
+  }
   mutable int renderCalls = 0;
   bool hasImages() const {
     return std::any_of(elements.begin(), elements.end(), [](const auto& e) { return e->getTag() == TAG_PageImage; });
@@ -309,6 +317,7 @@ struct ClipSelectionActivity {
   const Page& pageAt(size_t i) const { return *(borrowedPages.empty() ? pages[i] : borrowedPages[i]); }
   size_t wordCount = 0;
   uint16_t rowCount = 0;
+  bool vertical = false;
   int fontId = 0, lineHeight = 16, marginLeft = 0, marginTop = 0;
   int selected = 0, rangeStart = -1, currentPageOffset = 0;
   bool touchDragSelecting = false;
@@ -579,6 +588,20 @@ int main() {
     assert(activity.renderer.fills[0].width == width);
     assert(reader.clippingAtPoint(*activity.pages[0], width - 1, 8) == 0);
     assert(reader.clippingAtPoint(*activity.pages[0], width, 8) == -1);
+    // On a vertical page the same word runs down the first column at the right edge.
+    activity.pages[0]->verticalExtent = 480;
+    activity.renderer.fills.clear();
+    assert(reader.drawClippingHighlights(*activity.pages[0], 0, 0, 0));
+    assert(activity.renderer.fills.size() == 1);
+    const auto column = activity.renderer.fills[0];
+    assert(column.x + column.width == 480);
+    assert(reader.clippingAtPoint(*activity.pages[0], 479, width - 1) == 0);
+    assert(reader.clippingAtPoint(*activity.pages[0], 479, width) == -1);
+    assert(activity.extractWords() && activity.vertical);
+    assert(activity.words[0].x + activity.words[0].width == 480);
+    assert(activity.words[0].height == width);
+    activity.pages[0]->verticalExtent = 0;
+    assert(activity.extractWords() && !activity.vertical);
     savedClippings.clipping.startOffset = 10;
     savedClippings.clipping.endOffset = 13;
     activity.renderer.fills.clear();

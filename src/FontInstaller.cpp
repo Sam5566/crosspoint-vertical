@@ -144,6 +144,7 @@ FontInstaller::Error FontInstaller::deleteFamily(const char* familyName) {
   }
   (void)removedAny;
 
+  if (strcmp(SETTINGS.bookFontFamily, familyName) == 0) SETTINGS.bookFontFamily[0] = '\0';
   // If this was the active font, clear the setting
   if (strcmp(SETTINGS.sdFontFamilyName, familyName) == 0) {
     SETTINGS.clearSdFontFamily();

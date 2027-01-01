@@ -1,3 +1,3 @@
-add_executable(GlyphBitmapTest GlyphBitmapTest.cpp)
+add_executable(GlyphBitmapTest BookScriptTest.cpp TextLanguageTest.cpp GlyphBitmapTest.cpp VerticalTextTest.cpp)
 target_link_libraries(GlyphBitmapTest PRIVATE crosspoint_test_common GTest::gtest_main)
 gtest_discover_tests(GlyphBitmapTest)

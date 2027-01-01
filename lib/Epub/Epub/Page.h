@@ -47,6 +47,8 @@ class PageLine final : public PageElement {
   static std::unique_ptr<PageLine> deserialize(HalFile& file);
 };
 
+class Page;
+
 // New PageImage class
 class PageImage final : public PageElement {
   std::unique_ptr<ImageBlock> imageBlock;
@@ -55,7 +57,8 @@ class PageImage final : public PageElement {
   PageImage(std::unique_ptr<ImageBlock> block, const int16_t xPos, const int16_t yPos)
       : PageElement(xPos, yPos), imageBlock(std::move(block)) {}
   void render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) override;
-  void renderPlaceholder(GfxRenderer& renderer, int xOffset, int yOffset) const;
+  // Images stay upright on vertical pages, so they are placed in screen coordinates.
+  void renderOn(const Page& page, GfxRenderer& renderer, int xOffset, int yOffset, bool placeholder) const;
   bool serialize(HalFile& file) override;
   PageElementTag getTag() const override { return TAG_PageImage; }
   static std::unique_ptr<PageImage> deserialize(HalFile& file);
@@ -121,8 +124,21 @@ class PageBorderBox final : public PageElement {
   void renderBackground(GfxRenderer& renderer, int xOffset, int yOffset) const;
 };
 
+// A rectangle relative to the page's top-left corner on screen.
+struct PageRect {
+  int x;
+  int y;
+  int width;
+  int height;
+};
+
 class Page {
  public:
+  // Width of the text area on a vertical-text page; 0 on a horizontal one. Elements of a
+  // vertical page keep line coordinates: x runs down the column, y from the right edge leftward.
+  uint16_t verticalExtent = 0;
+  bool centeredPunctuation = false;  // see verticalText::placementFor
+
   // the list of block index and line numbers on this page
   std::vector<std::unique_ptr<PageElement>> elements;
   std::vector<FootnoteEntry> footnotes;
@@ -164,12 +180,23 @@ class Page {
     return true;
   }
 
+  bool isVertical() const { return verticalExtent != 0; }
+  // Where a rectangle in element coordinates appears on the page.
+  PageRect toPageRect(const int x, const int y, const int width, const int height) const {
+    if (!isVertical()) return {x, y, width, height};
+    return {verticalExtent - (y + height), x, height, width};
+  }
+
   void render(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;
   void renderImages(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;
   void renderWithImagePlaceholders(GfxRenderer& renderer, int fontId, int xOffset, int yOffset) const;
   bool serialize(HalFile& file) const;
   static std::unique_ptr<Page> deserialize(HalFile& file);
 
+ private:
+  void renderContent(GfxRenderer& renderer, int fontId, int xOffset, int yOffset, bool imagePlaceholders) const;
+
+ public:
   // Check if page contains any images (used to force full refresh)
   bool hasImages() const {
     return std::any_of(elements.begin(), elements.end(),

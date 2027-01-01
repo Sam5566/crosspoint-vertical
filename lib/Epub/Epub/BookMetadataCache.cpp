@@ -4,6 +4,7 @@
 #include <Logging.h>
 #include <Serialization.h>
 #include <Utf8.h>
+#include <VerticalText.h>
 #include <ZipFile.h>
 
 #include <deque>
@@ -14,7 +15,7 @@
 #include "FsHelpers.h"
 
 namespace {
-constexpr uint8_t BOOK_CACHE_VERSION = 11;  // v11: TOC titles stored without soft hyphens
+constexpr uint8_t BOOK_CACHE_VERSION = 12;  // v12: the book's own text direction
 constexpr char bookBinFile[] = "/book.bin";
 constexpr char tmpSpineBinFile[] = "/spine.bin.tmp";
 constexpr char tmpTocBinFile[] = "/toc.bin.tmp";
@@ -161,6 +162,15 @@ bool BookMetadataCache::endTocPass() {
   return flushed;
 }
 
+std::string BookMetadataCache::pendingSpineHref(const int index) const {
+  HalFile file;
+  if (index < 0 || index >= spineCount || !Storage.openFileForRead("BMC", cachePath + tmpSpineBinFile, file)) return {};
+  serialization::BufferedFileReader in(file, 512);
+  SpineEntry entry;
+  for (int i = 0; i <= index; ++i) entry = readSpineEntryFrom(in);
+  return entry.href;
+}
+
 bool BookMetadataCache::endWrite() {
   if (!buildMode) {
     LOG_DBG("BMC", "endWrite called but not in build mode");
@@ -203,7 +213,7 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
       sizeof(BOOK_CACHE_VERSION) + /* LUT Offset */ sizeof(uint32_t) + sizeof(spineCount) + sizeof(tocCount);
   const uint32_t metadataSize = metadata.title.size() + metadata.author.size() + metadata.language.size() +
                                 metadata.coverItemHref.size() + metadata.textReferenceHref.size() +
-                                sizeof(uint32_t) * 5;
+                                sizeof(uint32_t) * 5 + sizeof(uint8_t);
   const uint32_t lutSize = sizeof(uint32_t) * spineCount + sizeof(uint32_t) * tocCount;
   const uint32_t lutOffset = headerASize + metadataSize;
 
@@ -218,6 +228,7 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
   serialization::writeString(bookOut, metadata.language);
   serialization::writeString(bookOut, metadata.coverItemHref);
   serialization::writeString(bookOut, metadata.textReferenceHref);
+  serialization::writePod(bookOut, static_cast<uint8_t>(metadata.verticalText));
 
   // Loop through spine entries, writing LUT positions
   spineIn.seek(0);
@@ -455,6 +466,7 @@ void BookMetadataCache::createTocEntry(const std::string& title, const std::stri
   // Compose the title to NFC at index time so the cache stores precomposed glyphs;
   // device fonts have no combining-mark positioning, so NFD titles render broken.
   storedTitle = utf8ComposeNfc(storedTitle);
+  verticalText::normalizePresentationForms(storedTitle.data());
   const TocEntry entry(std::move(storedTitle), href, anchor, level, spineIndex);
   if (passOut) {
     writeTocEntryTo(*passOut, entry);
@@ -486,7 +498,7 @@ bool BookMetadataCache::readProgressSizes(const std::string& cachePath, uint16_t
       return false;
   }
   const uint64_t start = uint64_t(lut) + (uint32_t(count) + toc) * sizeof(uint32_t);
-  if (file.position() != lut || start > size) return false;
+  if (file.position() + sizeof(uint8_t) != lut || start > size) return false;
   const auto readSize = [&](uint16_t index, uint32_t& value) {
     uint32_t pos = 0, length = 0;
     if (!file.seek(lut + uint32_t(index) * sizeof(uint32_t)) || !serialization::tryReadPod(file, pos) || pos < start ||
@@ -532,6 +544,7 @@ bool BookMetadataCache::load() {
     return rejectCache();
   }
 
+  uint8_t verticalText = 0;
   if (!serialization::tryReadPod(bookFile, lutOffset) || !serialization::tryReadPod(bookFile, spineCount) ||
       !serialization::tryReadPod(bookFile, tocCount) ||
       !serialization::tryReadString(bookFile, coreMetadata.title, lutOffset) ||
@@ -539,9 +552,10 @@ bool BookMetadataCache::load() {
       !serialization::tryReadString(bookFile, coreMetadata.language, lutOffset) ||
       !serialization::tryReadString(bookFile, coreMetadata.coverItemHref, lutOffset) ||
       !serialization::tryReadString(bookFile, coreMetadata.textReferenceHref, lutOffset) ||
-      bookFile.position() != lutOffset) {
+      !serialization::tryReadPod(bookFile, verticalText) || bookFile.position() != lutOffset) {
     return rejectCache();
   }
+  coreMetadata.verticalText = verticalText != 0;
 
   // Spine entries follow the LUTs in index order; keep every SIZE_WINDOW-th cumulative size.
   const size_t fileSize = bookFile.size();

@@ -12,6 +12,7 @@ class EpubReaderPercentSelectionActivity final : public Activity, private UiAppH
                                               int initialPercent);
 
   void onEnter() override;
+  bool prefersPortrait() const override { return true; }
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;

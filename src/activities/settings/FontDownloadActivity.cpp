@@ -597,8 +597,9 @@ bool FontDownloadActivity::computeFileCrc32(const char* path, uint32_t& outCrc) 
 }
 
 void FontDownloadActivity::suspendFontsForMutation(const char* familyName) {
-  if (fontsSuspended_ || (strcasecmp(familyName, SETTINGS.uiFontFamilyName) != 0 &&
-                          strcasecmp(familyName, SETTINGS.sdFontFamilyName) != 0))
+  if (fontsSuspended_ ||
+      (strcasecmp(familyName, SETTINGS.uiFontFamilyName) != 0 &&
+       strcasecmp(familyName, SETTINGS.sdFontFamilyName) != 0 && strcasecmp(familyName, SETTINGS.bookFontFamily) != 0))
     return;
   RenderLock lock(*this);
   sdFontSystem.releaseForStorage(renderer);

@@ -106,6 +106,7 @@ constexpr const char* STR_PREVIEW = """ + english.split("STR_PREVIEW: ", 1)[1].s
 constexpr int UI_10_FONT_ID = 0, TOUCH_TAB_BAR_HEIGHT = 50, ACTION_TAB = 1, ACTION_ROW = 2;
 namespace textsettings {
   struct PreviewLayout {};
+  struct PreviewSample {};
 """ + preview_caption + r"""
 }
 struct UiTabListActivity {
@@ -132,6 +133,7 @@ struct TextSettingsActivity : UiTabListActivity {
   std::vector<Entry> fonts_{{"Bitter"}}, sizes_{{"12 pt"}};
   int currentFamilyIndex_ = 0, currentSizeIndex_ = 0;
   textsettings::PreviewLayout previewLayout_;
+  textsettings::PreviewSample previewSample() const { return {}; }
   std::vector<fui::ListItem> rowItems_;
   fui::ListNav nav;
   fui::ListNav& activeNav() { return nav; }

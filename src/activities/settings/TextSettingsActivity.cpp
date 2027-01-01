@@ -26,8 +26,22 @@ namespace {
 constexpr StrId TAB_NAME_IDS[] = {StrId::STR_FONT, StrId::STR_SIZE, StrId::STR_LAYOUT, StrId::STR_STYLE};
 
 constexpr StrId LAYOUT_ROW_NAME_IDS[] = {
-    StrId::STR_LINE_SPACING,          StrId::STR_WORD_SPACING, StrId::STR_CHARACTER_SPACING, StrId::STR_EXTRA_SPACING,
-    StrId::STR_PARAGRAPH_INDENTATION, StrId::STR_ALIGNMENT,    StrId::STR_SCREEN_MARGIN};
+    StrId::STR_LINE_SPACING,       StrId::STR_WORD_SPACING,          StrId::STR_CHARACTER_SPACING,
+    StrId::STR_EXTRA_SPACING,      StrId::STR_PARAGRAPH_INDENTATION, StrId::STR_ALIGNMENT,
+    StrId::STR_SCREEN_MARGIN,      StrId::STR_DIRECTION_JAPANESE,    StrId::STR_DIRECTION_CHINESE,
+    StrId::STR_CHINESE_COLUMN_GAP, StrId::STR_DIRECTION_OTHER,       StrId::STR_BOOK_DIRECTION,
+    StrId::STR_BOOK_COLUMN_GAP,    StrId::STR_BOOK_ROTATION};
+// Values of the rows for one book; the first follows the settings for its language.
+constexpr StrId BOOK_DIRECTION_IDS[] = {StrId::STR_DEFAULT_VALUE, StrId::STR_WRITING_HORIZONTAL,
+                                        StrId::STR_WRITING_VERTICAL};
+constexpr StrId BOOK_COLUMN_GAP_IDS[] = {StrId::STR_DEFAULT_VALUE, StrId::STR_COLUMN_GAP_TIGHT,
+                                         StrId::STR_COLUMN_GAP_MEDIUM, StrId::STR_COLUMN_GAP_WIDE};
+constexpr StrId BOOK_ROTATION_IDS[] = {StrId::STR_DEFAULT_VALUE, StrId::STR_PORTRAIT, StrId::STR_LANDSCAPE_CW,
+                                       StrId::STR_ORIENTATION_INVERTED, StrId::STR_LANDSCAPE_CCW};
+constexpr StrId WRITING_DIRECTION_IDS[] = {StrId::STR_WRITING_BY_BOOK, StrId::STR_WRITING_HORIZONTAL,
+                                           StrId::STR_WRITING_VERTICAL};
+constexpr StrId COLUMN_GAP_IDS[] = {StrId::STR_COLUMN_GAP_TIGHT, StrId::STR_COLUMN_GAP_MEDIUM,
+                                    StrId::STR_COLUMN_GAP_WIDE};
 constexpr StrId STYLE_ROW_NAME_IDS[] = {StrId::STR_FOCUS_READING, StrId::STR_HYPHENATION_NO_PREVIEW,
                                         StrId::STR_EMBEDDED_STYLE_NO_PREVIEW, StrId::STR_TEXT_AA_NO_PREVIEW,
 #if CROSSPOINT_VECTOR_FONTS
@@ -80,6 +94,16 @@ const char* TextSettingsActivity::tabLabel(const int index) const { return I18N.
 void TextSettingsActivity::onEnter() {
   UiTabListActivity::onEnter();
 
+  if (!SETTINGS.hasBookSettings()) {
+    // No book is open: drop what the last one left behind.
+    RenderLock lock(*this);
+    SETTINGS.openBook = {};
+    if (SETTINGS.bookFontFamily[0] != '\0') {
+      SETTINGS.bookFontFamily[0] = '\0';
+      sdFontSystem.ensureLoaded(renderer, /*retryUnavailable=*/false);
+    }
+  }
+
   metrics_ = UITheme::getInstance().getMetrics();
   const Rect safeArea = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
   const int safeBottom = safeArea.y + safeArea.height;
@@ -99,7 +123,7 @@ void TextSettingsActivity::onEnter() {
 
   rebuildSizeList();
 
-  currentFamilyIndex_ = findCurrentFontIndex(registry_, SETTINGS.sdFontFamilyName, SETTINGS.fontFamily);
+  currentFamilyIndex_ = findCurrentFontIndex(registry_, SETTINGS.readerFontFamily(), SETTINGS.fontFamily);
   // Per-tab ring positions (0 = tab bar, 1..N = row). The base reset each
   // tab's nav with followOnBuild armed, so each tab's first build shows its
   // remembered selection (Family/Size open on the current item).
@@ -147,7 +171,7 @@ void TextSettingsActivity::rebuildRowItems() {
 // which snaps SETTINGS.fontPointSize into the new family's set — but entry does
 // not, so the highlight is resolved by snapping rather than by exact match.
 void TextSettingsActivity::rebuildSizeList() {
-  const std::vector<uint8_t> points = readerFontPointSizes(registry_, SETTINGS.sdFontFamilyName);
+  const std::vector<uint8_t> points = readerFontPointSizes(registry_, SETTINGS.readerFontFamily());
 
   // The stored size can still sit outside this family's set — e.g. the family
   // was deleted while selected, or the card was swapped. Highlight the size the
@@ -309,14 +333,48 @@ void TextSettingsActivity::drawChrome() {
   const int clipRight = std::min(previewBounds.x + previewBounds.width, savedX + savedWidth);
   const int clipBottom = std::min(previewBounds.y + previewBounds.height, savedY + savedHeight);
   renderer.setClipRect(clipLeft, clipTop, std::max(0, clipRight - clipLeft), std::max(0, clipBottom - clipTop));
-  textsettings::renderPreview(renderer, previewLayout_, metrics_.previewPadding, metrics_.verticalSpacing,
-                              previewBounds, labelBuf);
+  textsettings::renderPreview(renderer, previewLayout_, previewSample(), metrics_.previewPadding,
+                              metrics_.verticalSpacing, previewBounds, labelBuf);
   renderer.setClipRect(savedX, savedY, savedWidth, savedHeight);
 }
 
 void TextSettingsActivity::drawFooter() {
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirmLabelText(), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+}
+
+textsettings::PreviewSample TextSettingsActivity::previewSample() const {
+  const textsettings::PreviewSample openBook{SETTINGS.openBook, SETTINGS.usesVerticalText()};
+  if (tab_ != Tab::Layout) return openBook;
+  CrossPointSettings::OpenBook book;
+  const auto row = static_cast<LayoutRow>(ringPos() - 1);
+  switch (row) {
+    case LayoutRow::DirectionJapanese:
+      book.script = BookScript::Japanese;
+      break;
+    case LayoutRow::DirectionChinese:
+    case LayoutRow::ChineseColumnGap:
+      book.script = SETTINGS.openBook.script == BookScript::SimplifiedChinese ? BookScript::SimplifiedChinese
+                                                                              : BookScript::TraditionalChinese;
+      break;
+    case LayoutRow::DirectionOther:
+      break;
+    case LayoutRow::BookColumnGap:
+      return {SETTINGS.openBook, true};
+    default:
+      return openBook;
+  }
+  // The open book's own settings win over those of its language, here as on the page.
+  const auto& open = SETTINGS.openBook;
+  const bool plainBook = open.script == BookScript::Alphabet || open.script == BookScript::Other;
+  if (row == LayoutRow::DirectionOther ? plainBook : open.script == book.script) {
+    book.direction = open.direction;
+    book.columnGap = open.columnGap;
+  }
+  if (row == LayoutRow::ChineseColumnGap) return {book, true};  // the gap only shows in vertical text
+  // "By Book" shows the direction the open book asks for. Alphabetic text only turns for a book of its own kind.
+  book.declaresVertical = open.declaresVertical && (row != LayoutRow::DirectionOther || plainBook);
+  return {book, SETTINGS.usesVerticalText(book)};
 }
 
 void TextSettingsActivity::render(RenderLock&& lock) {
@@ -331,6 +389,7 @@ void TextSettingsActivity::render(RenderLock&& lock) {
 // arrays out from under prewarmStyle() (crash: null s.miniGlyphs mid-read/sort).
 void TextSettingsActivity::applyFamily(int listIndex) {
   RenderLock lock;
+  SETTINGS.bookFontFamily[0] = '\0';  // the reader's own choice wins over the automatic one
   const auto& font = fonts_[listIndex];
   if (font.isBuiltin) {
     SETTINGS.fontFamily = font.settingIndex;
@@ -358,7 +417,8 @@ void TextSettingsActivity::applyFamily(int listIndex) {
 void TextSettingsActivity::activateRow(int row) {
   switch (tab_) {
     case Tab::Family:
-      if (row != currentFamilyIndex_ || (fonts_[row].isBuiltin && SETTINGS.sdFontFamilyName[0] != '\0')) {
+      if (row != currentFamilyIndex_ || (fonts_[row].isBuiltin && SETTINGS.sdFontFamilyName[0] != '\0') ||
+          SETTINGS.bookFontFamily[0] != '\0') {
         applyFamily(row);
         // Persist immediately (like SettingsActivity's per-change saves): the
         // parent's result callback only runs on a normal finish(), so relying
@@ -397,6 +457,26 @@ void TextSettingsActivity::applySize(int listIndex) {
   currentSizeIndex_ = listIndex;
   SETTINGS.fontPointSize = sizes_[listIndex].pointSize;
   sdFontSystem.ensureLoaded(renderer, /*retryUnavailable=*/false);
+}
+
+void TextSettingsActivity::directionPopup(const int row) {
+  uint8_t CrossPointSettings::* const direction = directionOf(row);
+  optionPopup_.show(LAYOUT_ROW_NAME_IDS[row], WRITING_DIRECTION_IDS, static_cast<int>(std::size(WRITING_DIRECTION_IDS)),
+                    SETTINGS.*direction, [direction](int idx) {
+                      SETTINGS.*direction = static_cast<uint8_t>(idx);
+                      SETTINGS.saveToFile();
+                    });
+}
+
+std::pair<const StrId*, int> TextSettingsActivity::bookSettingLabels(const LayoutRow row) {
+  switch (row) {
+    case LayoutRow::BookDirection:
+      return {BOOK_DIRECTION_IDS, static_cast<int>(std::size(BOOK_DIRECTION_IDS))};
+    case LayoutRow::BookColumnGap:
+      return {BOOK_COLUMN_GAP_IDS, static_cast<int>(std::size(BOOK_COLUMN_GAP_IDS))};
+    default:
+      return {BOOK_ROTATION_IDS, static_cast<int>(std::size(BOOK_ROTATION_IDS))};
+  }
 }
 
 void TextSettingsActivity::confirmLayoutRow(int row) {
@@ -465,6 +545,32 @@ void TextSettingsActivity::confirmLayoutRow(int row) {
       requestUpdate();
       break;
     }
+    case LayoutRow::ChineseColumnGap:
+      optionPopup_.show(StrId::STR_CHINESE_COLUMN_GAP, COLUMN_GAP_IDS, static_cast<int>(std::size(COLUMN_GAP_IDS)),
+                        SETTINGS.chineseColumnGap, [](int idx) {
+                          SETTINGS.chineseColumnGap = static_cast<uint8_t>(idx);
+                          SETTINGS.saveToFile();
+                        });
+      requestUpdate();
+      break;
+    case LayoutRow::DirectionJapanese:
+    case LayoutRow::DirectionChinese:
+    case LayoutRow::DirectionOther:
+      directionPopup(row);
+      requestUpdate();
+      break;
+    case LayoutRow::BookDirection:
+    case LayoutRow::BookColumnGap:
+    case LayoutRow::BookRotation: {
+      uint8_t CrossPointSettings::OpenBook::* const value = bookSettingOf(row);
+      const auto [labels, count] = bookSettingLabels(static_cast<LayoutRow>(row));
+      optionPopup_.show(LAYOUT_ROW_NAME_IDS[row], labels, count, SETTINGS.openBook.*value, [value](int idx) {
+        SETTINGS.openBook.*value = static_cast<uint8_t>(idx);
+        SETTINGS.saveBookSettings();
+      });
+      requestUpdate();
+      break;
+    }
 
     default:
       break;
@@ -494,6 +600,18 @@ std::string TextSettingsActivity::layoutValueText(int row) const {
     }
     case LayoutRow::ScreenMargin:
       return std::to_string(SETTINGS.screenMargin);
+    case LayoutRow::ChineseColumnGap:
+      return I18N.get(COLUMN_GAP_IDS[SETTINGS.chineseColumnGap % CrossPointSettings::COLUMN_GAP_COUNT]);
+    case LayoutRow::DirectionJapanese:
+    case LayoutRow::DirectionChinese:
+    case LayoutRow::DirectionOther:
+      return I18N.get(WRITING_DIRECTION_IDS[SETTINGS.*directionOf(row) % CrossPointSettings::WRITING_DIRECTION_COUNT]);
+    case LayoutRow::BookDirection:
+    case LayoutRow::BookColumnGap:
+    case LayoutRow::BookRotation: {
+      const auto [labels, count] = bookSettingLabels(static_cast<LayoutRow>(row));
+      return I18N.get(labels[SETTINGS.openBook.*bookSettingOf(row) % count]);
+    }
 
     default:
       return "";
@@ -566,7 +684,7 @@ int TextSettingsActivity::listCount() const {
     case Tab::Size:
       return static_cast<int>(sizes_.size());
     case Tab::Layout:
-      return static_cast<int>(LayoutRow::Count);
+      return static_cast<int>(SETTINGS.hasBookSettings() ? LayoutRow::Count : LayoutRow::BookDirection);
     case Tab::Style:
       return static_cast<int>(StyleRow::Count);
 
