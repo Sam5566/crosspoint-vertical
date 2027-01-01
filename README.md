@@ -4,6 +4,8 @@ An unofficial version of [CrossPoint Reader](https://github.com/crosspoint-reade
 
 **CrossPoint Reader is the work of the [CrossPoint Reader organization and its contributors](https://github.com/crosspoint-reader/crosspoint-reader/graphs/contributors).** This project only adds to it, and is not affiliated with or endorsed by them. Please report problems with this version here, not to CrossPoint.
 
+![Chinese and Japanese in vertical text](./docs/images/vertical-text.png)
+
 ## What this version adds
 
 - Vertical text for Japanese and Chinese EPUBs, with ruby, upright short numbers, vertical punctuation, images, links, clippings and dictionary lookup.
@@ -17,12 +19,20 @@ An unofficial version of [CrossPoint Reader](https://github.com/crosspoint-reade
 
 See the [User Guide](./USER_GUIDE.md) for the settings.
 
+## A fuller font: NotoSansCJKPlus
+
+Made for this project: 45,548 characters, against 23,942 in the NotoSansCJKJP font it started from. It adds circled numbers (①), bopomofo (ㄅㄆㄇ), Korean, emoji and about 6,600 rarer Chinese characters, which otherwise show as �. It should also work with the official CrossPoint.
+
+![The same page before and after](./docs/images/cjk-plus.png)
+
+**[Get the font and read more](../../tree/font)**
+
 ## Before you install
 
 - Tested on one device only: an Xteink X4 Classic. Other devices are untested. Use it at your own risk, and back up your reader first.
 - **Check for Updates** installs the official CrossPoint, which removes vertical text. The reader warns you first.
 - That warning also says an update overwrites the original Xteink system. This is true when the original system is still in the reader's second firmware slot; otherwise it overwrites whatever is there.
-- Chinese and Japanese need a font with those characters on the SD card.
+- Chinese and Japanese need a font with those characters on the SD card, such as [NotoSansCJKPlus](../../tree/font).
 - There are no ready-made downloads here. See [Development quick start](#development-quick-start) to build it, and clone this repository instead of the official one. The installers and releases linked below are for the official CrossPoint.
 
 ## Credits and license
