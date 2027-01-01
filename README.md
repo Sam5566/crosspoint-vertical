@@ -4,6 +4,27 @@ An unofficial version of [CrossPoint Reader](https://github.com/crosspoint-reade
 
 **CrossPoint Reader is the work of the [CrossPoint Reader organization and its contributors](https://github.com/crosspoint-reader/crosspoint-reader/graphs/contributors).** This project only adds to it, and is not affiliated with or endorsed by them. Please report problems with this version here, not to CrossPoint.
 
+## Contents
+
+**This version**
+
+- [What this version adds](#what-this-version-adds)
+- [A fuller font: NotoSansCJKPlus](#a-fuller-font-notosanscjkplus)
+- [Before you install](#before-you-install)
+- [Credits and license](#credits-and-license)
+
+**[Original CrossPoint README](#original-crosspoint-readme)**
+
+- [What can CrossPoint do?](#what-can-crosspoint-do)
+- [USB-locked devices (Xteink Unlocker)](#usb-locked-devices-xteink-unlocker)
+- [Install firmware](#install-firmware)
+- [Custom SD-card fonts](#custom-sd-card-fonts)
+- [Documentation](#documentation)
+- [Development quick start](#development-quick-start)
+- [Internals](#internals)
+- [Contributing](#contributing)
+- [Community forks](#community-forks)
+
 ![Chinese and Japanese in vertical text](./docs/images/vertical-text.png)
 
 ## What this version adds
@@ -42,9 +63,9 @@ Made for this project: 45,548 characters, against 23,942 in the NotoSansCJKJP fo
 - The changes were written with the help of Claude (Anthropic).
 - The code is under the [MIT License](./LICENSE). Third-party parts keep their own licenses, and the built firmware is under GPLv3 because it includes wolfSSL, as explained in that file.
 
-The original CrossPoint README follows.
-
 ---
+
+# Original CrossPoint README
 
 # CrossPoint Reader
 
