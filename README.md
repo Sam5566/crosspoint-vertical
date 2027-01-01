@@ -1,20 +1,30 @@
 # CrossPoint Vertical (unofficial)
 
-An unofficial version of [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader) 2.1.0 with vertical text (縦書き / 直排): top to bottom, columns from right to left.
+Read Chinese and Japanese books in vertical text (直排 / 縦書き) on the **Xteink X4 Classic** e-reader.
 
-**CrossPoint Reader is the work of the [CrossPoint Reader organization and its contributors](https://github.com/crosspoint-reader/crosspoint-reader/graphs/contributors).** This is a personal project that adds to it. It is not affiliated with or endorsed by them. Please report problems with this version here, not to CrossPoint.
+**Works on:** Xteink X4 Classic, the only device it has been tested on. It may build for other CrossPoint devices, but that is untested.
+
+**Main features:**
+
+- **Vertical text** for Chinese and Japanese EPUBs, in columns from right to left, with ruby
+- **Text and screen direction for each language**, or for a single book
+- **Landscape by default** for English and other alphabets, for longer lines
+- **A fuller font** with 45,548 characters, including ①, ㄅㄆㄇ, Korean and emoji
+- **Plain white or black sleep screens**, and recovery when the SD card is taken out
+
+This is a personal, unofficial project based on [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader) 2.1.0, which is the work of the [CrossPoint Reader organization and its contributors](https://github.com/crosspoint-reader/crosspoint-reader/graphs/contributors). It is not affiliated with or endorsed by them. Please report problems with this version here, not to CrossPoint.
+
+![Chinese and Japanese in vertical text](./docs/images/vertical-text.png)
 
 ## Contents
 
-- [What this version adds](#what-this-version-adds)
+- [All features](#all-features)
 - [A fuller font: NotoSansCJKPlus](#a-fuller-font-notosanscjkplus)
 - [Before you install](#before-you-install)
 - [Build it](#build-it)
 - [Credits and license](#credits-and-license)
 
-![Chinese and Japanese in vertical text](./docs/images/vertical-text.png)
-
-## What this version adds
+## All features
 
 - Vertical text for Japanese and Chinese EPUBs, with ruby, upright short numbers, vertical punctuation, images, links, clippings and dictionary lookup.
 - Text direction by book, by language (Japanese, Chinese, other), or for one book only.
